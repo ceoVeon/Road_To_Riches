@@ -1,6 +1,6 @@
 import { nanoid } from "nanoid";
 import {
-  ref, set, get, onValue, runTransaction, onDisconnect, off,
+  ref, set, get, remove, onValue, runTransaction, onDisconnect, serverTimestamp,
 } from "firebase/database";
 import { db } from "./firebase";
 import { GameState, Player } from "./types";
@@ -41,7 +41,9 @@ export async function createRoom(hostName: string): Promise<{ roomId: string; pl
   const roomId = nanoid(12);
   const playerId = getOrCreateLocalPlayerId(roomId);
   const host = engine.makePlayer(playerId, hostName, true);
-  const code = genRoomCode();
+  let code = genRoomCode();
+  // กันรหัสชนกับห้องที่มีอยู่ ไม่อย่างนั้นห้องเดิมจะเข้าด้วยรหัสไม่ได้อีก
+  for (let i = 0; i < 5 && (await get(codeIndexRef(code))).exists(); i++) code = genRoomCode();
   const state = engine.createInitialGameState(roomId, code, host);
   await set(roomRef(roomId), state);
   await set(codeIndexRef(code), roomId);
@@ -66,37 +68,76 @@ export async function joinRoom(roomId: string, name: string): Promise<string> {
   return playerId;
 }
 
-export function subscribeRoom(roomId: string, cb: (state: GameState | null) => void) {
-  const r = roomRef(roomId);
-  onValue(r, (snap) => cb(snap.exists() ? engine.normalizeState(snap.val() as GameState) : null));
-  return () => off(r);
+export function subscribeRoom(
+  roomId: string,
+  cb: (state: GameState | null) => void,
+  onError?: (e: Error) => void,
+) {
+  return onValue(roomRef(roomId), (snap) => {
+    const val = snap.val() as GameState | null;
+    // ห้องที่ไม่มี status คือเศษข้อมูลที่ค้างหลังลบห้อง ถือว่าไม่มีห้อง
+    cb(val && val.status && val.players ? engine.normalizeState(val) : null);
+  }, onError);
 }
 
-export function attachPresence(roomId: string, playerId: string) {
+// ---------- เวลาของเซิร์ฟเวอร์ ----------
+// นาฬิกาแต่ละเครื่องไม่ตรงกัน ถ้าใช้ Date.now() ตรง ๆ เครื่องที่เดินเร็วจะบังคับหมดเวลาคนอื่นก่อนกำหนด
+let clockOffset = 0;
+let clockStarted = false;
+export function serverNow(): number {
+  if (!clockStarted && typeof window !== "undefined") {
+    clockStarted = true;
+    onValue(ref(db, ".info/serverTimeOffset"), (snap) => { clockOffset = Number(snap.val()) || 0; });
+  }
+  return Date.now() + clockOffset;
+}
+
+/** ผูกสถานะออนไลน์ของผู้เล่น (ผูกใหม่เองทุกครั้งที่เน็ตกลับมา) คืนฟังก์ชันสำหรับยกเลิก */
+export function attachPresence(roomId: string, playerId: string): (stillMember: boolean) => void {
   const connRef = ref(db, `rooms/${roomId}/players/${playerId}/connected`);
   const seenRef = ref(db, `rooms/${roomId}/players/${playerId}/lastSeen`);
-  set(connRef, true);
-  onDisconnect(connRef).set(false);
-  onDisconnect(seenRef).set(Date.now());
+  const quiet = () => {};
+  const unsub = onValue(ref(db, ".info/connected"), (snap) => {
+    if (snap.val() !== true) return;
+    onDisconnect(connRef).set(false).catch(quiet);
+    onDisconnect(seenRef).set(serverTimestamp()).catch(quiet);
+    set(connRef, true).catch(quiet);
+  });
+  return (stillMember) => {
+    unsub();
+    onDisconnect(connRef).cancel().catch(quiet);
+    onDisconnect(seenRef).cancel().catch(quiet);
+    // ถ้าออกจากห้องไปแล้วห้ามเขียน ไม่อย่างนั้นจะเกิดผู้เล่นผีที่ไม่มีข้อมูล
+    if (stillMember) set(connRef, false).catch(quiet);
+  };
 }
 
 // รันฟังก์ชันเกมภายใต้ Firebase transaction เพื่อลดปัญหา race condition
 // (การ validate กติกาจริงยังทำในฝั่ง client ที่ dispatch แต่ transaction การันตีความเป็นอะตอมมิกของ state เดียวกัน)
-async function dispatch(roomId: string, reducer: (s: GameState) => GameState): Promise<void> {
+async function dispatch(roomId: string, reducer: (s: GameState) => GameState | null): Promise<void> {
   let caughtError: Error | null = null;
+  serverNow(); // เริ่มซิงก์นาฬิกาไว้ก่อน
   await runTransaction(roomRef(roomId), (current: GameState | null) => {
-    if (!current) return current;
+    // Firebase อาจรันฟังก์ชันนี้หลายรอบ (รอบแรกใช้ข้อมูลในเครื่องที่อาจเก่า) ต้องล้างผลของรอบก่อนเสมอ
+    caughtError = null;
+    if (!current) {
+      caughtError = new Error("ไม่พบห้องนี้");
+      return current;
+    }
     try {
       const result = reducer(engine.normalizeState(current));
+      if (!result) return null; // ลบห้อง
       // ต่ออายุ "นาฬิกาต่อเทิร์น" ทุกครั้งที่มี Action สำเร็จ ระหว่างเกมกำลังเล่นอยู่ (ข้อ 5)
       // ถ้าไม่มีใครทำอะไรก่อนหมดเวลา ตัวจับเวลาฝั่ง client จะเลือก Action ปลอดภัยให้อัตโนมัติ
-      result.turnDeadline = result.status === "PLAYING" ? Date.now() + TURN_SECONDS * 1000 : null;
+      result.turnDeadline = result.status === "PLAYING" ? serverNow() + TURN_SECONDS * 1000 : null;
       return result;
     } catch (e) {
       caughtError = e as Error;
       return; // ยกเลิก transaction คงค่าเดิม
     }
-  });
+    // แสดงผลเมื่อเซิร์ฟเวอร์ยืนยันแล้วเท่านั้น — ถ้าชนกับคนอื่น reducer จะรันใหม่และสุ่มลูกเต๋าใหม่
+    // ผลชั่วคราวรอบแรกจึงต้องไม่ไปโผล่บนจอ (ไม่อย่างนั้นลูกเต๋าและแจ้งเตือนเงินจะขึ้นซ้ำ)
+  }, { applyLocally: false });
   if (caughtError) throw caughtError;
 }
 
@@ -105,6 +146,16 @@ export const actions = {
   setChoice: (roomId: string, playerId: string, patch: Partial<Pick<Player, "name" | "color" | "tokenIcon" | "isReady">>) =>
     dispatch(roomId, (s) => engine.setPlayerChoice(s, playerId, patch)),
   addBot: (roomId: string) => dispatch(roomId, (s) => engine.addBot(s)),
+  // ออกจากห้องรอเอง หรือหัวห้องนำคนอื่นออก — ถ้าไม่เหลือผู้เล่นจริง ห้องและรหัสห้องจะถูกลบ
+  removePlayer: async (roomId: string, requesterId: string, targetId: string) => {
+    let emptiedCode: string | null = null;
+    await dispatch(roomId, (s) => {
+      const next = engine.removePlayer(s, requesterId, targetId);
+      emptiedCode = next ? null : s.roomCode;
+      return next;
+    });
+    if (emptiedCode) await remove(codeIndexRef(emptiedCode)).catch(() => {});
+  },
   startGame: (roomId: string, playerId: string) => dispatch(roomId, (s) => engine.startGame(s, playerId)),
   rollDice: (roomId: string, playerId: string) => dispatch(roomId, (s) => engine.rollDice(s, playerId)),
   activateDiceLock: (roomId: string, playerId: string, parity: "EVEN" | "ODD" | null, range: "LOW" | "HIGH" | null) =>
@@ -130,22 +181,28 @@ export const actions = {
   resetToLobby: (roomId: string, playerId: string) => dispatch(roomId, (s) => engine.resetToLobby(s, playerId)),
 };
 
-// เรียก Action ของจริงจากผลลัพธ์ของ engine.getAutoAction (ใช้ทั้งบอทและกรณีหมดเวลาเทิร์น)
-export function dispatchAutoAction(roomId: string, playerId: string, action: engine.AutoAction): Promise<void> {
-  switch (action.type) {
-    case "ROLL": return actions.rollDice(roomId, playerId);
-    case "PAY_JAIL_FINE": return actions.payJailFine(roomId, playerId);
-    case "ROLL_FOR_JAIL": return actions.rollForJail(roomId, playerId);
-    case "BUY": return actions.buyProperty(roomId, playerId);
-    case "DECLINE": return actions.declineProperty(roomId, playerId);
-    case "ACK_CARD": return actions.acknowledgeCard(roomId, playerId);
-    case "PLACE_BID": return actions.placeBid(roomId, playerId);
-    case "FOLD_AUCTION": return actions.foldAuction(roomId, playerId);
-    case "DECLARE_BANKRUPT": return actions.declareBankrupt(roomId, playerId);
-    case "SELL_BUILDING": return actions.sellBuilding(roomId, playerId, action.tileId);
-    case "MORTGAGE": return actions.mortgageProperty(roomId, playerId, action.tileId);
-    case "BUILD_HOUSE": return actions.buildHouse(roomId, playerId, action.tileId);
-    case "END_TURN": return actions.endTurn(roomId, playerId);
-    default: return Promise.resolve();
-  }
+// เรียก Action จากผลลัพธ์ของ engine.getAutoAction (ใช้ทั้งบอทและกรณีหมดเวลาเทิร์น)
+// ทุกแท็บที่เปิดห้องอยู่จะยิง Action เดียวกัน จึงเทียบ revision ก่อน เพื่อให้ทำจริงแค่ครั้งเดียว
+// (เดิมบอทอาจขายบ้านหรือเสนอราคาซ้ำตามจำนวนแท็บที่เปิดอยู่)
+export function dispatchAutoAction(
+  roomId: string, playerId: string, action: engine.AutoAction, revision: string,
+): Promise<void> {
+  return dispatch(roomId, (s) => {
+    if (engine.stateRevision(s) !== revision) throw new Error("มีคนทำรายการนี้ไปแล้ว");
+    switch (action.type) {
+      case "ROLL": return engine.rollDice(s, playerId);
+      case "PAY_JAIL_FINE": return engine.payJailFine(s, playerId);
+      case "ROLL_FOR_JAIL": return engine.rollForJail(s, playerId);
+      case "BUY": return engine.buyProperty(s, playerId);
+      case "DECLINE": return engine.declineProperty(s, playerId);
+      case "ACK_CARD": return engine.acknowledgeCard(s, playerId);
+      case "PLACE_BID": return engine.placeBid(s, playerId, action.amount);
+      case "FOLD_AUCTION": return engine.foldAuction(s, playerId);
+      case "DECLARE_BANKRUPT": return engine.declareBankrupt(s, playerId);
+      case "SELL_BUILDING": return engine.sellBuilding(s, playerId, action.tileId);
+      case "MORTGAGE": return engine.mortgageProperty(s, playerId, action.tileId);
+      case "BUILD_HOUSE": return engine.buildHouse(s, playerId, action.tileId);
+      case "END_TURN": return engine.endTurn(s, playerId);
+    }
+  });
 }

@@ -1,9 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { GameState } from "@/lib/types";
-import { TILE_COUNT, tokenEmoji } from "@/lib/boardData";
-import { DICE_ROLL_MS, SETTLE_BUFFER_MS, TOKEN_STEP_MS } from "@/lib/animTiming";
+import { DICE_ROLL_MS, SETTLE_BUFFER_MS, TOKEN_STEP_MS, planMove } from "@/lib/animTiming";
 import { useAutoPlay } from "@/lib/useAutoPlay";
+import CutTitle from "@/components/ui/CutTitle";
+import Token from "@/components/ui/Token";
 import Board from "./Board";
 import CenterPanel from "./CenterPanel";
 import BuyModal from "./modals/BuyModal";
@@ -17,6 +19,8 @@ import LeaveGameModal from "./modals/LeaveGameModal";
 import PlayerDetailModal from "./modals/PlayerDetailModal";
 import PropertyStatsPanel from "./PropertyStatsPanel";
 import LogPanel from "./LogPanel";
+import MoneyAlerts from "./MoneyAlerts";
+import { useMoneyEvents } from "./useMoneyEvents";
 
 /**
  * คำนวณว่าตอนนี้ควร "หน่วง" การแสดง Modal ผลลัพธ์ (ซื้อที่ดิน/การ์ด/ล้มละลาย/ประมูล/คุก/จบเกม) อยู่
@@ -41,6 +45,8 @@ function useSettlingPending(state: GameState): boolean {
   );
   const [holdUntil, setHoldUntil] = useState(0);
   const [, forceTick] = useState(0);
+  // ค่าที่ใช้ใน render รอบนี้: setState มีผลรอบถัดไป แต่ผู้เรียกต้องรู้ว่ากำลังรอตั้งแต่รอบแรก
+  let hold = holdUntil;
 
   const currentPositions: Record<string, number> = {};
   Object.values(state.players).forEach((p) => { currentPositions[p.id] = p.position; });
@@ -53,27 +59,28 @@ function useSettlingPending(state: GameState): boolean {
   // คำนวณ "สด" ระหว่าง render เลย ไม่รอ useEffect — ให้ผลลัพธ์มีผลตั้งแต่เฟรมแรกที่ค่าจริงเปลี่ยน
   if (positionsChanged || diceSeqChanged) {
     const diceChanged = diceSeqChanged && currentDiceSeq !== null;
-    let maxDelay = 0;
+    // แม้ไม่ได้ขยับ (ทอยออกจากคุกไม่สำเร็จ) ก็ต้องรอลูกเต๋าหยุดก่อนเผยผล
+    let maxDelay = diceChanged ? DICE_ROLL_MS + SETTLE_BUFFER_MS : 0;
     Object.values(state.players).forEach((p) => {
       const prevPos = snapshot.positions[p.id];
       if (prevPos === undefined || prevPos === p.position) return;
 
       // ถ้าเป็นตัวเดินของผู้เล่นปัจจุบันและมาจากการทอยลูกเต๋ารอบใหม่ ต้องรอแอนิเมชัน
       // ลูกเต๋าสั่นจบก่อน (ตรงกับที่ Board.tsx หน่วงเริ่ม hop ด้วย DICE_ROLL_MS เช่นกัน)
-      let delay = SETTLE_BUFFER_MS;
-      if (diceChanged && p.id === state.currentPlayerId) delay += DICE_ROLL_MS;
-
-      const diff = (p.position - prevPos + TILE_COUNT) % TILE_COUNT;
-      if (diff > 0 && diff <= 12) delay += diff * TOKEN_STEP_MS;
-
+      const byDice = diceChanged && p.id === state.currentPlayerId;
+      const { walk } = planMove(prevPos, p.position, p.inJail, byDice ? state.dice!.d1 + state.dice!.d2 : null);
+      const delay = SETTLE_BUFFER_MS + (byDice ? DICE_ROLL_MS : 0) + (walk > 0 ? (walk + 1) * TOKEN_STEP_MS : 0);
       if (delay > maxDelay) maxDelay = delay;
     });
 
     setSnapshot({ positions: currentPositions, diceSeq: currentDiceSeq });
-    if (maxDelay > 0) setHoldUntil(Date.now() + maxDelay);
+    if (maxDelay > 0) {
+      hold = Math.max(holdUntil, Date.now() + maxDelay);
+      setHoldUntil(hold);
+    }
   }
 
-  const settling = Date.now() < holdUntil;
+  const settling = Date.now() < hold;
 
   // ตั้งเวลาไว้ "สะกิด" ให้ re-render อีกครั้งพอดีตอนครบกำหนด เพื่อให้ settling กลับเป็น false
   // (ตัว state holdUntil เองไม่ต้องเปลี่ยนค่า แค่ต้องมี re-render เกิดขึ้นตอนนั้นเพื่อคำนวณใหม่)
@@ -98,15 +105,13 @@ export default function GameScreen({
 }) {
   const [manageOpen, setManageOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
-  // ดูหมายเหตุใน PropertyStatsPanel.tsx: ต้องเก็บ state นี้ไว้ที่นี่ (นอก backdrop-blur)
-  // ไม่ใช่ในแผงผู้เล่นเอง ไม่งั้น Modal ที่เป็น position: fixed จะถูกจำกัดพื้นที่แสดงผล
-  // อยู่แค่ในกรอบแผงผู้เล่น แทนที่จะเต็มจอเหมือน Modal อื่น ๆ
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
-  const current = state.currentPlayerId
-    ? state.players[state.currentPlayerId]
-    : null;
   const settling = useSettlingPending(state);
-  useAutoPlay(state, roomId);
+  useAutoPlay(state, roomId, settling);
+  const moneyEvents = useMoneyEvents(state, settling);
+  // ยอดเงินในแผงผู้เล่นเปลี่ยนพร้อมกับแจ้งเตือน ไม่เฉลยก่อนตัวเดินถึงช่อง
+  const shownCash = useRef<Record<string, number>>({});
+  if (!settling) shownCash.current = Object.fromEntries(Object.values(state.players).map((p) => [p.id, p.cash]));
 
   const me = state.players[playerId];
   // ปุ่ม "ออกจากเกม" ใช้ได้เฉพาะตอนกำลังเล่นอยู่จริง และผู้เล่นยังไม่ล้มละลาย/ยังไม่ชนะไปแล้ว
@@ -115,92 +120,47 @@ export default function GameScreen({
   // เมื่อออกจากเกมสำเร็จ (สถานะเปลี่ยนเป็นล้มละลายจริงแล้วผ่าน state จาก Firebase) ให้ปิด Modal
   // ยืนยันการออกจากเกมทิ้งไปเองอัตโนมัติ ไม่ต้องรอผู้เล่นกดปิดเอง
   useEffect(() => {
-    if (!canLeave) setLeaveOpen(false);
+    if (!canLeave) { setLeaveOpen(false); setManageOpen(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canLeave]);
 
+  const isMyTurn = state.status === "PLAYING" && state.currentPlayerId === playerId;
+
   return (
     <div className="fixed inset-0 flex flex-col">
-      {/* =====================================================
-          Top Bar — เอกลักษณ์เกม + สถานะห้อง + เทิร์นปัจจุบัน + แถบผู้เล่น
-          ให้ข้อมูลสำคัญมองเห็นได้ตลอดเวลา โดยไม่รบกวนพื้นที่กระดาน
-          ===================================================== */}
-      <header
-        className="flex items-center justify-between gap-3 px-3.5 sm:px-5 py-2 sm:py-2.5 border-b-2 border-gold flex-none flex-wrap z-20 shadow-[0_2px_12px_rgba(0,0,0,0.3)]"
-        style={{
-          background: "linear-gradient(180deg, var(--felt), var(--felt-deep))",
-        }}
-      >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div
-            className="w-8 h-8 rounded-full flex-none flex items-center justify-center text-felt-deep font-display font-bold text-sm shadow-[0_2px_6px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.5)]"
-            style={{
-              background:
-                "radial-gradient(circle at 35% 30%, var(--gold-bright), var(--gold) 55%, var(--gold-deep) 100%)",
-            }}
-          >
-            ศ
-          </div>
-          <div className="min-w-0 flex items-center gap-2 flex-wrap">
-            <h1 className="m-0 text-paper-hi text-[1.02rem] sm:text-[1.25rem] font-semibold leading-none whitespace-nowrap">
-              ทางเดินเศรษฐี
-            </h1>
-            <span className="text-gold-bright text-[.68rem] sm:text-[.78rem] border border-gold px-2.5 pt-1.5 pb-1 rounded-full leading-none whitespace-nowrap">
-              ห้อง {state.roomCode}
-            </span>
-          </div>
+      <header className="paper paper-flat paper-top z-30 flex-none flex items-center justify-between gap-3 px-3.5 sm:px-5 py-2">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="cut-title-sm"><CutTitle size="sm" /></span>
+          <span className="tag !text-[.78rem]">ห้อง {state.roomCode}</span>
         </div>
-
-        <div className="flex items-center gap-3">
-          {/* แถบตัวเดินผู้เล่นทั้งหมด — เห็นลำดับเทิร์นและใครกำลังเล่นอยู่แบบรวดเร็ว */}
-          <div className="hidden sm:flex items-center gap-1.5">
+        <div className="flex items-center gap-4">
+          <div className="hidden md:flex items-center gap-2">
             {state.turnOrder.map((id) => {
               const p = state.players[id];
               if (!p) return null;
               const isTurn = state.currentPlayerId === id;
-              const bankrupt = p.status === "BANKRUPT";
               return (
-                <div
-                  key={id}
-                  title={p.name}
-                  className={`w-6 h-6 rounded-full flex-none flex items-center justify-center text-[11px] leading-none transition-all duration-150 ${
-                    isTurn
-                      ? "ring-2 ring-gold-bright scale-110 shadow-[0_0_6px_rgba(255,255,255,0.35)]"
-                      : "ring-1 ring-paper-hi/25"
-                  } ${bankrupt ? "opacity-30 grayscale" : ""}`}
-                  style={{ background: p.color }}
-                >
-                  {tokenEmoji(p.tokenIcon)}
-                </div>
+                <span key={id} title={p.name}
+                  className={`transition-transform duration-200 ${isTurn ? "scale-125 -rotate-6" : ""} ${p.status === "BANKRUPT" ? "opacity-30 grayscale" : ""}`}>
+                  <Token icon={p.tokenIcon} color={p.color} size={27} className={isTurn ? "outline outline-2 outline-ink" : ""} />
+                </span>
               );
             })}
           </div>
-
-          {/* ข้อ 3: ปุ่ม "ออกจากเกม" อยู่ขวาสุดของ Navbar เสมอ — กดแล้วต้องยืนยันก่อน
-              เพราะจะถูกนับเป็นล้มละลายทันที (ไม่ใช่แค่ออกจากหน้าจอเฉย ๆ) */}
-          {canLeave && (
-            <button
-              className="shrink-0 text-[.68rem] sm:text-[.76rem] font-semibold text-white px-2.5 sm:px-3.5 py-1.5 rounded-full border border-seal/50 hover:brightness-110 transition"
-              style={{ background: "var(--seal)" }}
-              onClick={() => setLeaveOpen(true)}
-              title="ออกจากเกม — จะถูกนับเป็นล้มละลายทันที"
-            >
-              ออกจากเกม
-            </button>
+          {/* กดแล้วต้องยืนยันก่อน เพราะนับเป็นล้มละลายทันที คนที่ออกแล้วกลับหน้าแรกได้เลย */}
+          {canLeave ? (
+            <button className="btn btn-sm btn-danger shrink-0" onClick={() => setLeaveOpen(true)}>ออกจากเกม</button>
+          ) : (
+            <Link href="/" className="btn btn-sm shrink-0 no-underline">กลับหน้าแรก</Link>
           )}
         </div>
       </header>
 
-      {/* =====================================================
-          พื้นที่กระดาน — HUD ควบคุมทั้งหมดถูกวางไว้ "กลางกระดาน" เท่านั้น
-          จึงไม่มีการบังหรือทับตัวกระดาน/ช่องต่าง ๆ เลย
-          ===================================================== */}
-      <div className="relative flex-1 min-h-0 min-w-0">
-        <Board state={state} roomId={roomId} playerId={playerId}>
-          {/* จอแนวนอน (กว้าง > สูง): เรียงเป็นแถว 3 คอลัมน์ สูงเท่ากัน — ผู้เล่น | ควบคุม | บันทึก
-              จอแนวตั้ง (สูง > กว้าง): เรียงเป็นแนวตั้งยาวลงมา — ควบคุม > ผู้เล่น > บันทึก (เลื่อนดูได้) */}
-          <div className="flex flex-col w-full landscape:max-h-[333px] self-stretch min-w-0 landscape:flex-row justify-center gap-2.5 sm:gap-3 pointer-events-auto">
-            <PropertyStatsPanel state={state} playerId={playerId} onSelectPlayer={setSelectedPlayerId} />
+      <main className="relative flex-1 min-h-0 min-w-0 p-1.5">
+        <Board state={state}>
+          {/* จอแนวนอน: ผู้เล่น | ควบคุม | บันทึก สูงเท่ากัน — จอแนวตั้ง: ควบคุม > ผู้เล่น > บันทึก */}
+          <div className="flex flex-col w-full landscape:h-[360px] landscape:max-h-full portrait:h-full portrait:gap-2 self-stretch my-auto min-w-0 landscape:flex-row justify-center gap-4">
+            <PropertyStatsPanel state={state} playerId={playerId} cash={shownCash.current} moneyEvents={moneyEvents} onSelectPlayer={setSelectedPlayerId} />
             <CenterPanel
               state={state}
               roomId={roomId}
@@ -211,7 +171,18 @@ export default function GameScreen({
             <LogPanel state={state} />
           </div>
         </Board>
-      </div>
+      </main>
+
+      <MoneyAlerts events={moneyEvents.filter((e) => e.playerId === playerId)} />
+
+      {/* แถบกระดาษพาดจอบอกว่าถึงตาแล้ว */}
+      {isMyTurn && (
+        <div key={state.turnNumber} aria-hidden className="fixed inset-x-0 top-[38%] z-40 pointer-events-none overflow-hidden py-6">
+          <div className="paper animate-turn-strip py-4 text-center font-display text-[clamp(1.8rem,6vw,3.4rem)]" style={{ "--sheet": "rgb(var(--gold))" } as React.CSSProperties}>
+            ตาของท่าน
+          </div>
+        </div>
+      )}
 
       {!settling &&
         state.pending.kind === "BUY_DECISION" &&
@@ -221,6 +192,7 @@ export default function GameScreen({
             roomId={roomId}
             playerId={playerId}
             tileId={state.pending.tileId}
+            onManage={() => setManageOpen(true)}
           />
         )}
       {!settling && state.pending.kind === "AUCTION" && (
@@ -266,11 +238,6 @@ export default function GameScreen({
           onClose={() => setManageOpen(false)}
         />
       )}
-      {/* ข้อ 1: Modal รายละเอียดผู้เล่น — ต้อง render ตรงนี้ (ระดับบนสุดของ GameScreen)
-          ไม่ใช่ในตัว PropertyStatsPanel เอง เพราะแผงนั้นมี backdrop-blur-sm (backdrop-filter)
-          ซึ่งจะกลายเป็น containing block ของลูกหลานที่เป็น position: fixed ทำให้ Modal
-          แสดงผลถูกจำกัดอยู่แค่ในกรอบเล็ก ๆ ของแผงผู้เล่นแทนที่จะเต็มจอกลางหน้าจอเหมือน
-          Modal อื่น ๆ ทั้งหมด */}
       {selectedPlayerId && state.players[selectedPlayerId] && (
         <PlayerDetailModal
           state={state}

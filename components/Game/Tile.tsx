@@ -1,367 +1,110 @@
 "use client";
-
-import { TileDef, PropertyState, isPropertyTile } from "@/lib/types";
+import { memo } from "react";
+import { TileDef, isPropertyTile } from "@/lib/types";
+import { GROUP_COLOR_VAR } from "@/lib/boardData";
 import { TileVisualPos } from "@/lib/layout";
+import Token from "@/components/ui/Token";
 
-const TYPE_META: Record<string, { badge: string; badgeText: string; stamp: string }> = {
-  START: {
-    badge: "linear-gradient(135deg, rgba(245,198,82,.92), rgba(225,160,42,.82))",
-    badgeText: "#594018",
-    stamp: "GO",
-  },
-  JAIL: {
-    badge: "linear-gradient(135deg, rgba(63,72,67,.92), rgba(38,45,42,.86))",
-    badgeText: "#fffdf5",
-    stamp: "🔒",
-  },
-  GO_TO_JAIL: {
-    badge: "linear-gradient(135deg, rgba(181,67,55,.92), rgba(137,47,40,.84))",
-    badgeText: "#fffaf4",
-    stamp: "🚔",
-  },
-  SPECIAL: {
-    badge: "linear-gradient(135deg, rgba(70,117,91,.9), rgba(47,91,68,.82))",
-    badgeText: "#fffdf5",
-    stamp: "🅿",
-  },
-  CHANCE: {
-    badge: "linear-gradient(135deg, rgba(218,172,65,.92), rgba(181,133,37,.82))",
-    badgeText: "#594018",
-    stamp: "?",
-  },
-  TREASURE: {
-    badge: "linear-gradient(135deg, rgba(83,139,99,.92), rgba(55,108,72,.84))",
-    badgeText: "#fffdf5",
-    stamp: "🎁",
-  },
-  TAX: {
-    badge: "linear-gradient(135deg, rgba(204,126,63,.92), rgba(168,91,43,.84))",
-    badgeText: "#fffdf5",
-    stamp: "%",
-  },
+const STAMPS: Record<string, { sheet: string; fg: string; mark: string }> = {
+  START: { sheet: "rgb(var(--gold))", fg: "rgb(var(--ink))", mark: "🏁" },
+  JAIL: { sheet: "rgb(var(--paper-line))", fg: "rgb(var(--ink))", mark: "🔒" },
+  GO_TO_JAIL: { sheet: "rgb(var(--seal))", fg: "#fff", mark: "🚔" },
+  SPECIAL: { sheet: "#a9d6b4", fg: "rgb(var(--ink))", mark: "🌴" },
+  CHANCE: { sheet: "rgb(var(--gold-bright))", fg: "rgb(var(--ink))", mark: "?" },
+  TREASURE: { sheet: "rgb(var(--felt))", fg: "#fff", mark: "🎁" },
+  TAX: { sheet: "rgb(var(--peach))", fg: "rgb(var(--ink))", mark: "%" },
 };
 
-const WATERCOLOUR_WASH: Record<string, string> = {
-  red: "linear-gradient(135deg, rgba(191,78,66,.78), rgba(224,137,120,.48))",
-  orange: "linear-gradient(135deg, rgba(213,133,62,.78), rgba(235,181,111,.48))",
-  yellow: "linear-gradient(135deg, rgba(218,178,67,.78), rgba(239,210,124,.48))",
-  green: "linear-gradient(135deg, rgba(75,132,92,.78), rgba(139,183,135,.48))",
-  blue: "linear-gradient(135deg, rgba(76,119,165,.78), rgba(137,171,203,.48))",
-  purple: "linear-gradient(135deg, rgba(128,91,145,.78), rgba(176,142,188,.48))",
-  pink: "linear-gradient(135deg, rgba(194,104,129,.78), rgba(226,157,174,.48))",
-  brown: "linear-gradient(135deg, rgba(139,101,67,.78), rgba(190,153,112,.48))",
+// แถบสีกลุ่มหันเข้าหากลางกระดานเสมอ
+const DIRECTION: Record<TileVisualPos["side"], string> = {
+  top: "flex-col-reverse", bottom: "flex-col", left: "flex-row-reverse", right: "flex-row", corner: "flex-col",
 };
 
 type TileProps = {
   tile: TileDef;
-  pos: TileVisualPos;
-  propertyState?: PropertyState;
+  col: number;
+  row: number;
+  side: TileVisualPos["side"];
+  houses: number;
+  hotel: boolean;
+  mortgaged: boolean;
   ownerColor?: string;
-  onClick: () => void;
+  ownerIcon?: string;
+  ownerName?: string;
+  onOpen: (tileId: number) => void;
 };
 
-export default function Tile({ tile, pos, propertyState, ownerColor, onClick }: TileProps) {
-  const isCorner = pos.side === "corner";
-  const isLeft = pos.side === "left";
-  const isRight = pos.side === "right";
-  const owned = Boolean(propertyState?.ownerId);
-  const meta = TYPE_META[tile.type];
-
-  const watercolorBase =
-    ownerColor ||
-    undefined;
-
-  const tileClass = [
-    "relative",
-    "flex",
-    "min-w-0",
-    "min-h-0",
-    "overflow-hidden",
-    "cursor-pointer",
-    "text-ink",
-    "rounded-[4px]",
-    "border",
-    "border-[rgba(76,62,45,.16)]",
-    "bg-[rgba(249,245,232,.92)]",
-    "transition-[transform,filter,box-shadow]",
-    "duration-200",
-    "ease-out",
-    "hover:z-[2]",
-    "hover:-translate-y-[1px]",
-    "hover:brightness-[1.035]",
-    "hover:shadow-[0_3px_8px_rgba(71,56,38,.16)]",
-    "active:translate-y-0",
-    "text-[0.42rem]",
-    "sm:text-[0.52rem]",
-    "md:text-[0.62rem]",
-    "lg:text-[0.72rem]",
-    propertyState?.mortgaged ? "grayscale-[.7] brightness-90" : "",
-    isCorner ? "items-center justify-center text-center" : "",
-  ].join(" ");
-
-  const boxShadow = owned
-    ? `inset 0 0 0 2px ${ownerColor || "var(--gold)"}, inset 0 0 14px rgba(255,255,255,.18), 0 0 0 1px rgba(66,53,38,.08)`
-    : "inset 0 0 12px rgba(126,101,70,.045), 0 0 0 1px rgba(66,53,38,.035)";
-
-  const getWash = () => {
-    if (!watercolorBase) return undefined;
-
-    if (
-      watercolorBase.startsWith("#") ||
-      watercolorBase.startsWith("rgb") ||
-      watercolorBase.startsWith("hsl") ||
-      watercolorBase.startsWith("var(")
-    ) {
-      return watercolorBase;
-    }
-
-    return WATERCOLOUR_WASH[watercolorBase] || watercolorBase;
-  };
-
-  const wash = getWash();
-
-  const Houses = ({ side = "center" }: { side?: "left" | "center" | "right" }) => {
-    if (!propertyState || (!propertyState.houses && !propertyState.hotel)) return null;
-
-    const justify =
-      side === "left"
-        ? "justify-start"
-        : side === "right"
-          ? "justify-end"
-          : "justify-center";
-
-    if (propertyState.hotel) {
-      return (
-        <div className={`flex items-center max-w-full overflow-hidden ${justify}`}>
-          <span className="relative flex-none w-[12px] h-[15px] md:w-[15px] md:h-[18px] xl:w-[18px] xl:h-[21px] rounded-[1px] border border-seal bg-[linear-gradient(180deg,#FF9A9E,#FECFEF)] shadow-[0_1px_2px_rgba(50,35,20,.18)]">
-            <span className="absolute left-[30%] right-[30%] bottom-0 h-[45%] rounded-t-[1px] bg-seal" />
-          </span>
-        </div>
-      );
-    }
-
-    return (
-      <div className={`flex items-center gap-[clamp(1px,.18vw,3px)] max-w-full overflow-hidden ${justify}`}>
-        {Array.from({ length: propertyState.houses }).map((_, index) => (
-          <span
-            key={index}
-            className="relative flex-none w-[6px] h-[8px] md:w-[8px] md:h-[10px] xl:w-[10px] xl:h-[12px] rounded-[1px] border border-felt bg-[linear-gradient(90deg,#84FAB0,#8FD3F4)] shadow-[0_1px_2px_rgba(50,35,20,.15)]"
-          >
-            <span className="absolute left-[30%] right-[30%] bottom-0 h-[50%] bg-felt" />
-          </span>
-        ))}
-      </div>
-    );
-  };
-
-  const WatercolorTexture = () => (
-    <>
-      <div
-        className="pointer-events-none absolute inset-0 opacity-[.5] mix-blend-multiply"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle at 18% 20%, rgba(255,255,255,.5) 0 1px, transparent 2px), radial-gradient(circle at 78% 65%, rgba(112,88,59,.06) 0 1px, transparent 2px), radial-gradient(circle at 45% 85%, rgba(255,255,255,.42) 0 1px, transparent 2px)",
-          backgroundSize: "7px 7px, 11px 11px, 9px 9px",
-        }}
-      />
-      <div className="pointer-events-none absolute -inset-[15%] rounded-[35%] bg-[radial-gradient(ellipse_at_center,rgba(255,255,255,.2),transparent_68%)]" />
-    </>
-  );
-
-  if (isPropertyTile(tile)) {
-    if (isCorner) {
-      return (
-        <div
-          className={`${tileClass} flex-col`}
-          data-tile-id={tile.id}
-          style={{
-            gridColumnStart: pos.col,
-            gridRowStart: pos.row,
-            boxShadow,
-          }}
-          onClick={onClick}
-        >
-          <WatercolorTexture />
-
-          <div
-            className="relative z-[1] flex w-full h-6 md:h-8 xl:h-14 justify-center overflow-hidden"
-            style={{
-              background: owned
-                ? `linear-gradient(180deg, ${ownerColor || "var(--gold)"}, rgba(255,255,255,.12))`
-                : "rgba(255,255,255,.2)",
-              borderBottom: owned
-                ? "none"
-                : "1px solid rgba(93,73,49,.12)",
-            }}
-          >
-            <Houses />
-          </div>
-
-          <div className="relative z-[1] flex flex-1 min-h-0 w-full items-center justify-center px-[2px] text-center font-semibold leading-tight break-words text-[clamp(.42rem,1.05vw,.72rem)]">
-            {tile.name}
-          </div>
-
-          <div className="relative z-[1] pb-[2px] text-center text-ink-soft text-[clamp(.38rem,.8vw,.66rem)]">
-            {tile.price.toLocaleString()}
-          </div>
-        </div>
-      );
-    }
-
-    if (isLeft) {
-      return (
-        <div
-          className={tileClass}
-          data-tile-id={tile.id}
-          style={{
-            gridColumnStart: pos.col,
-            gridRowStart: pos.row,
-            boxShadow,
-          }}
-          onClick={onClick}
-        >
-          <WatercolorTexture />
-
-          <div className="relative z-[1] flex w-full h-full min-w-0">
-            <div className="flex items-center justify-center min-w-0 whitespace-nowrap text-ink-soft leading-none rotate-90 w-[22%] sm:w-[18%] md:w-[15%] lg:w-[12%] text-[clamp(.38rem,.8vw,.66rem)]">
-              {tile.price.toLocaleString()}
-            </div>
-
-            <div className="flex flex-1 min-w-0 items-center justify-center px-[2px] text-center font-semibold leading-tight break-words rotate-90 text-[clamp(.4rem,1vw,.72rem)]">
-              {tile.name}
-            </div>
-
-            <div
-              className="flex justify-center flex-none w-6 md:w-8 xl:w-14"
-              style={{
-                background: owned
-                  ? `linear-gradient(-90deg, ${ownerColor || "var(--gold)"}, rgba(255,255,255,.1))`
-                  : "rgba(255,255,255,.16)",
-                borderLeft: owned
-                  ? "none"
-                  : "1px solid rgba(93,73,49,.12)",
-              }}
-            >
-              <div className="flex rotate-90">
-                <Houses side="center" />
-              </div>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    if (isRight) {
-      return (
-        <div
-          className={tileClass}
-          data-tile-id={tile.id}
-          style={{
-            gridColumnStart: pos.col,
-            gridRowStart: pos.row,
-            boxShadow,
-          }}
-          onClick={onClick}
-        >
-          <WatercolorTexture />
-
-          <div
-            className="relative z-[1] flex flex-none justify-center w-6 md:w-8 xl:w-14"
-            style={{
-              background: owned
-                ? `linear-gradient(-90deg, rgba(255,255,255,.1), ${ownerColor || "var(--gold)"})`
-                : "rgba(255,255,255,.16)",
-              borderRight: owned
-                ? "none"
-                : "1px solid rgba(93,73,49,.12)",
-            }}
-          >
-            <div className="flex -rotate-90">
-              <Houses side="center" />
-            </div>
-          </div>
-
-          <div className="flex flex-1 min-w-0 items-center justify-center px-[2px] text-center font-semibold leading-tight break-words -rotate-90 text-[clamp(.4rem,1vw,.72rem)]">
-            {tile.name}
-          </div>
-
-          <div className="flex items-center justify-center min-w-0 whitespace-nowrap text-ink-soft leading-none -rotate-90 w-[22%] sm:w-[18%] md:w-[15%] lg:w-[12%] text-[clamp(.38rem,.8vw,.66rem)]">
-            {tile.price.toLocaleString()}
-          </div>
-        </div>
-      );
-    }
-
-    return (
-      <div
-        className={`${tileClass} flex-col`}
-        data-tile-id={tile.id}
-        style={{
-          gridColumnStart: pos.col,
-          gridRowStart: pos.row,
-          boxShadow,
-        }}
-        onClick={onClick}
-      >
-        <WatercolorTexture />
-
-        <div
-          className="relative z-[1] flex w-full justify-center h-6 md:h-8 xl:h-14 overflow-hidden"
-          style={{
-            background: owned
-              ? `linear-gradient(180deg, ${ownerColor || "var(--gold)"}, rgba(255,255,255,.08))`
-              : "rgba(255,255,255,.2)",
-            borderBottom: owned
-              ? "none"
-              : "1px solid rgba(93,73,49,.12)",
-          }}
-        >
-          <Houses />
-        </div>
-
-        <div className="relative z-[1] flex flex-1 min-h-0 items-center justify-center px-[2px] text-center font-semibold leading-tight break-words text-[clamp(.4rem,1vw,.72rem)]">
-          {tile.name}
-        </div>
-
-        <div className="relative z-[1] pb-[2px] text-center text-ink-soft text-[clamp(.38rem,.8vw,.66rem)]">
-          {tile.price.toLocaleString()}
-        </div>
-      </div>
-    );
-  }
+function Tile({ tile, col, row, side, houses, hotel, mortgaged, ownerColor, ownerIcon, ownerName, onOpen }: TileProps) {
+  const property = isPropertyTile(tile) ? tile : null;
+  const stamp = STAMPS[tile.type];
+  const vertical = side === "left" || side === "right";
+  // เอียงนิด ๆ ต่างกันไปทีละช่องเหมือนแปะด้วยมือ (คำนวณจาก id จึงคงที่ทุกครั้งที่ render)
+  const tilt = ((tile.id * 37) % 7 - 3) * 0.22;
 
   return (
-    <div
-      className={`${tileClass} flex-col items-center justify-center gap-[clamp(1px,.35vw,6px)] bg-[rgba(239,234,216,.82)]`}
+    <button
+      type="button"
       data-tile-id={tile.id}
+      onClick={() => onOpen(tile.id)}
+      aria-label={`${tile.name}${property ? ` ราคา ${property.price} บาท` : ""}${ownerName ? ` เจ้าของ ${ownerName}` : ""}`}
+      className={`relative flex ${DIRECTION[side]} min-w-0 min-h-0 p-0 border-0 text-ink shadow-cut transition-transform duration-150 hover:scale-[1.07] hover:z-10 focus-visible:z-10`}
       style={{
-        gridColumnStart: pos.col,
-        gridRowStart: pos.row,
-        boxShadow,
+        gridColumnStart: col, gridRowStart: row, rotate: `${tilt}deg`,
+        background: property ? "rgb(var(--paper-hi))" : stamp.sheet,
+        color: property ? undefined : stamp.fg,
+        borderRadius: tile.id % 2 ? "2px 4px 3px 5px" : "4px 2px 5px 3px",
+        boxShadow: ownerColor
+          ? `inset 0 0 0 calc(var(--u) * .05) ${ownerColor}, 0 1px 0 rgb(var(--ink) / .3), 0 3px 5px rgb(var(--ink) / .28)`
+          : undefined,
+        // ช่องบน/ล่างแคบที่สุด ต้องยอมให้ตัวเล็กลงบนมือถือ ไม่อย่างนั้นชื่อจะถูกตัดกลางคำ
+        fontSize: `clamp(${side === "top" || side === "bottom" ? 6.4 : 7.5}px, calc(var(--u) * .175), 17px)`,
       }}
-      onClick={onClick}
     >
-      <WatercolorTexture />
-
-      {meta?.stamp && (
-        <div
-          className="relative z-[1] flex flex-none items-center justify-center rounded-full font-bold shadow-[0_1px_3px_rgba(62,45,28,.2)] w-[clamp(14px,3.2vw,34px)] h-[clamp(14px,3.2vw,34px)] text-[clamp(.42rem,1vw,.88rem)] border border-[rgba(74,54,32,.12)]"
-          style={{
-            background: meta.badge,
-            color: meta.badgeText,
-          }}
-        >
-          {meta.stamp}
-        </div>
+      {property ? (
+        <>
+          <span
+            className="relative flex flex-none items-center justify-center gap-[2px]"
+            style={{
+              background: `var(${GROUP_COLOR_VAR[property.group]})`,
+              flexDirection: vertical ? "column" : "row",
+              [vertical ? "width" : "height"]: "calc(var(--u) * .36)",
+              [vertical ? "height" : "width"]: "100%",
+            }}
+          >
+            {hotel ? (
+              <span key="hotel" className="animate-stamp leading-none" style={{ fontSize: "calc(var(--u) * .3)" }}>🏨</span>
+            ) : (
+              Array.from({ length: houses }, (_, i) => (
+                <span key={i} className="animate-stamp block" style={{
+                  width: "calc(var(--u) * .17)", height: "calc(var(--u) * .19)",
+                  background: "rgb(var(--felt))", outline: "1px solid #fff",
+                  clipPath: "polygon(50% 0, 100% 42%, 88% 42%, 88% 100%, 12% 100%, 12% 42%, 0 42%)",
+                }} />
+              ))
+            )}
+          </span>
+          <span className={`flex flex-1 min-w-0 min-h-0 flex-col items-center justify-center px-px text-center leading-[1.25] overflow-hidden ${mortgaged ? "opacity-45" : ""}`}>
+            <span className="font-semibold break-words max-w-full">{tile.name}</span>
+            <span className="num text-[.92em]">{property.price.toLocaleString()}</span>
+          </span>
+          {ownerColor && ownerIcon && (
+            <span key={ownerColor} className={`absolute z-[2] animate-stamp ${side === "right" ? "-right-1 -top-1" : side === "bottom" ? "-right-1 -bottom-1" : "-left-1 -top-1"}`}>
+              <Token icon={ownerIcon} color={ownerColor} className="!w-[clamp(13px,calc(var(--u)*.34),24px)] !h-[clamp(13px,calc(var(--u)*.34),24px)] !text-[clamp(7px,calc(var(--u)*.18),13px)]" />
+            </span>
+          )}
+          {mortgaged && (
+            <span className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <span className="animate-stamp -rotate-12 border-2 border-seal text-seal font-bold px-1 bg-paper-hi/80">จำนอง</span>
+            </span>
+          )}
+        </>
+      ) : (
+        <span className={`m-auto flex ${vertical ? "flex-row gap-1.5" : "flex-col gap-0.5"} items-center justify-center text-center leading-tight px-0.5`}>
+          <span className="font-display leading-none" style={{ fontSize: "calc(var(--u) * .42)" }}>{stamp.mark}</span>
+          <span className="font-semibold">{tile.name}</span>
+        </span>
       )}
-
-      <div
-        className={`relative z-[1] flex items-center justify-center max-w-full px-[2px] text-center leading-tight break-words text-[clamp(.4rem,1vw,.72rem)] ${
-          isCorner ? "font-semibold" : ""
-        }`}
-      >
-        {tile.name}
-      </div>
-    </div>
+    </button>
   );
 }
+export default memo(Tile);

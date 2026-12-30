@@ -1,21 +1,20 @@
 "use client";
 import { useEffect, useState } from "react";
 import { GameState } from "@/lib/types";
-import { actions } from "@/lib/roomService";
-import { DICE_LOCK_COST } from "@/lib/boardData";
+import { actions, serverNow } from "@/lib/roomService";
+import { BOARD, DICE_LOCK_COST } from "@/lib/boardData";
+import { useAction } from "@/components/ui/useAction";
 import DiceTray from "./DiceTray";
 
 type Parity = "EVEN" | "ODD" | null;
 type Range = "LOW" | "HIGH" | null;
 
-/** นับถอยหลังเวลาที่เหลือของเทิร์นปัจจุบัน จาก state.turnDeadline (ข้อ 5) */
+/** นับถอยหลังเวลาที่เหลือของเทิร์นปัจจุบัน (อิงเวลาเซิร์ฟเวอร์) */
 function useCountdown(deadline: number | null): number | null {
-  const [secondsLeft, setSecondsLeft] = useState<number | null>(
-    deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null,
-  );
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   useEffect(() => {
     if (!deadline) { setSecondsLeft(null); return; }
-    const tick = () => setSecondsLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    const tick = () => setSecondsLeft(Math.max(0, Math.ceil((deadline - serverNow()) / 1000)));
     tick();
     const iv = window.setInterval(tick, 500);
     return () => window.clearInterval(iv);
@@ -23,275 +22,130 @@ function useCountdown(deadline: number | null): number | null {
   return secondsLeft;
 }
 
+function lockLabel(parity: Parity, range: Range) {
+  return [
+    parity && (parity === "EVEN" ? "คู่" : "คี่"),
+    range && (range === "LOW" ? "ต่ำ" : "สูง"),
+  ].filter(Boolean).join(" + ");
+}
+
+/** บอกคนที่รออยู่ว่ากำลังรอใครทำอะไร */
+function waitingText(state: GameState, playerId: string): string {
+  const p = state.pending;
+  const name = (id: string) => state.players[id]?.name ?? "ผู้เล่น";
+  switch (p.kind) {
+    case "BUY_DECISION": return p.playerId === playerId ? "" : `${name(p.playerId)} กำลังตัดสินใจซื้อ${BOARD[p.tileId].name}`;
+    case "CARD": return p.playerId === playerId ? "" : `${name(p.playerId)} เปิดได้การ์ด "${p.card.title}"`;
+    case "BANKRUPT": return p.playerId === playerId ? "" : `${name(p.playerId)} กำลังหาเงินใช้หนี้`;
+    case "AUCTION": return `กำลังประมูล${BOARD[p.tileId].name}`;
+    case "NONE": return state.currentPlayerId === playerId || !state.currentPlayerId ? "" : `รอ ${name(state.currentPlayerId)} เล่น`;
+    default: return "";
+  }
+}
+
 /**
- * แผงควบคุมหลัก — สถานะเทิร์น / ลูกเต๋า / ปุ่มการกระทำ
- *
- * Layout: หน้าจอแนวนอน (คอม, จอกว้าง > สูง) แผงนี้จะอยู่ "ตรงกลาง" ระหว่างแผงผู้เล่น (ซ้าย)
- * กับแผงบันทึกเกม (ขวา) โดยจัดองศาความสูงให้เท่ากับอีกสองแผง (มือถือ, จอสูง > กว้าง)
- * ทั้งสามแผงจะเรียงต่อกันเป็นแนวตั้งยาวลงมาแทน
+ * แผงควบคุมหลัก: สถานะเทิร์น ลูกเต๋า และปุ่มการกระทำ
+ * จอแนวนอนอยู่ตรงกลางระหว่างแผงผู้เล่นกับบันทึก จอแนวตั้งอยู่บนสุด
  */
-export default function CenterPanel({
-  state,
-  roomId,
-  playerId,
-  onOpenManage,
-  settling,
-}: {
+export default function CenterPanel({ state, roomId, playerId, onOpenManage, settling }: {
   state: GameState;
   roomId: string;
   playerId: string;
   onOpenManage: () => void;
-  // ข้อ 2: true ระหว่างที่ลูกเต๋ากำลังสั่น/ตัวเดินกำลังเดินอยู่บนกระดาน (ยังไม่ "นิ่ง")
-  // ใช้ปิดปุ่ม "จัดการทรัพย์สิน" และ "จบตา" ไว้ชั่วคราว กันผู้เล่นแทรกทำรายการ
-  // ก่อนที่ผลของการทอยตาปัจจุบันจะแสดงจบครบถ้วนบนกระดานเสียก่อน
+  /** ลูกเต๋า/ตัวเดินยังขยับอยู่ — ซ่อนปุ่มไว้ก่อนจนกว่าผลบนกระดานจะแสดงครบ */
   settling: boolean;
 }) {
-  const currentPlayer = state.currentPlayerId
-    ? state.players[state.currentPlayerId]
-    : null;
-  const isMyTurn = currentPlayer?.id === playerId;
-
-  const [error, setError] = useState("");
-  const [rolling, setRolling] = useState(false);
-  const me = state.players[playerId];
-  const secondsLeft = useCountdown(state.turnDeadline);
-  const canRoll =
-    isMyTurn &&
-    state.pending.kind === "NONE" &&
-    !currentPlayer?.inJail &&
-    (!state.hasRolledThisTurn || state.canRollAgain);
-  // หมายเหตุ: ตัดเงื่อนไข !me.inJail ออก — เดิมถ้าทอยออกจากคุกไม่สำเร็จ (ยังไม่ครบ 3 ตา)
-  // ผู้เล่นจะ "ค้าง" ไม่มีปุ่มให้กดต่อเลย เพราะ canRoll ก็เท็จ (ยังติดคุก) และ canEndTurn ก็เท็จ
-  // (เดิมบังคับต้องไม่ติดคุก) ทำให้เกมเดินต่อไม่ได้ — จบตาได้ทันทีที่ทอยของตานี้เสร็จแล้วก็พอ
-  const canEndTurn =
-    isMyTurn &&
-    state.hasRolledThisTurn &&
-    !state.canRollAgain &&
-    state.pending.kind === "NONE";
-  const [busy, setBusy] = useState(false);
+  const { busy, error, run } = useAction();
   const [selParity, setSelParity] = useState<Parity>(null);
   const [selRange, setSelRange] = useState<Range>(null);
+  const secondsLeft = useCountdown(state.turnDeadline);
+
+  const me = state.players[playerId];
+  const current = state.currentPlayerId ? state.players[state.currentPlayerId] : null;
+  const isMyTurn = current?.id === playerId;
+  const free = isMyTurn && state.pending.kind === "NONE" && !settling;
+  const canRoll = free && !me.inJail && (!state.hasRolledThisTurn || state.canRollAgain);
+  // จบตาได้แม้ยังติดคุก (ทอยออกไม่สำเร็จ) ไม่อย่างนั้นจะไม่มีปุ่มให้กดเลย
+  const canEndTurn = free && state.hasRolledThisTurn && !state.canRollAgain;
+
+  const lock = state.diceLock?.playerId === playerId ? state.diceLock : null;
   const lockCost = (selParity ? DICE_LOCK_COST : 0) + (selRange ? DICE_LOCK_COST : 0);
-  const myActiveLock = state.diceLock?.playerId === playerId ? state.diceLock : null;
-  async function run(fn: () => Promise<void>) {
-    if (busy) return; // กันการกดปุ่มซ้ำรัว ๆ ระหว่างรอผลจากเซิร์ฟเวอร์ (แก้ข้อ 1)
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-    } catch (e: any) {
-      setError(e.message || "ทำรายการไม่สำเร็จ");
-    } finally {
-      setBusy(false);
-    }
-  }
+  const waiting = settling ? "" : waitingText(state, playerId);
 
-  async function rollNow() {
-    if (rolling) return; // กันการกดซ้ำรัว ๆ ระหว่างรอผลจากเซิร์ฟเวอร์ (แก้ข้อ 1)
-    setRolling(true);
-    setError("");
-    try {
-      await actions.rollDice(roomId, playerId);
-    } catch (e: any) {
-      setError(e.message || "ทอยลูกเต๋าไม่สำเร็จ ลองอีกครั้ง");
-    } finally {
-      setRolling(false);
-    }
-  }
+  // ตัวเลือกล็อคที่เลือกค้างไว้ต้องไม่ติดไปถึงตาถัดไป
+  useEffect(() => { setSelParity(null); setSelRange(null); }, [state.turnNumber]);
 
-  function lockLabel(parity: Parity, range: Range) {
-    const parts: string[] = [];
-    if (parity) parts.push(parity === "EVEN" ? "คู่" : "คี่");
-    if (range) parts.push(range === "LOW" ? "ต่ำ" : "สูง");
-    return parts.join(" + ") || "ไม่ล็อค";
-  }
-
-  async function activateLock() {
-    if (lockCost === 0) return;
-    await run(async () => {
-      await actions.activateDiceLock(roomId, playerId, selParity, selRange);
-      setSelParity(null);
-      setSelRange(null);
-    });
-  }
+  const chip = (label: string, on: boolean, toggle: () => void) => (
+    <button key={label} type="button" aria-pressed={on} disabled={busy} onClick={toggle}
+      className={`panel-chip flex-1 py-1 text-[.8rem] font-semibold border-[1.5px] rounded-[3px] transition-transform ${on ? "bg-gold border-ink -rotate-2 scale-105" : "bg-paper-hi border-ink/30 hover:border-ink"}`}>
+      {label}
+    </button>
+  );
 
   return (
-    <div
-      className="
-        order-1 landscape:order-2
-        w-full max-w-[380px] mx-auto
-        landscape:w-[320px] landscape:max-w-[320px] landscape:mx-0 landscape:h-full landscape:min-h-0
-        min-w-0 flex flex-col landscape:justify-center
-        bg-paper/95 backdrop-blur-sm rounded-2xl border border-paper-line shadow-deep
-        overflow-hidden animate-pop-in
-      "
+    <section
+      aria-label="แผงควบคุม"
+      className="paper panel order-1 landscape:order-2 w-full max-w-[380px] mx-auto landscape:w-[320px] landscape:max-w-[320px] landscape:mx-0 landscape:h-full landscape:min-h-0 min-w-0 flex flex-col portrait:flex-none"
     >
-      <div className="flex flex-col items-center gap-2.5 px-3.5 sm:px-4 py-3.5">
-        {/* ===============================================
-            สถานะเทิร์น
-            =============================================== */}
-        <div className="w-full flex items-center justify-between gap-2">
+      <span className="tape -top-2 left-1/2 -ml-[42px] rotate-2 z-10" />
+      <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col items-center landscape:[justify-content:safe_center] gap-2.5 px-4 pt-6 pb-4 panel-pad">
+        <div className="panel-head w-full flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[.58rem] md:text-[.78rem] uppercase tracking-wide text-paper-line font-semibold">
-              ตาที่ {state.turnNumber}
-            </div>
-            <div className="text-[.68rem] md:text-[.88rem] font-semibold text-paper-line truncate">
-              ตาของ <span className="text-gold">{currentPlayer?.name || "-"}</span>
-            </div>
+            <div className="panel-kicker text-[.74rem] text-ink-soft">ตาที่ {state.turnNumber}</div>
+            <div className="panel-name text-[.95rem] font-semibold truncate">{isMyTurn ? "ตาของท่าน" : `ตาของ ${current?.name ?? "-"}`}</div>
           </div>
           {secondsLeft !== null && (
             <div
-              className={`font-display shrink-0 text-[.8rem] md:text-[1rem] font-bold px-2.5 pt-1.5 pb-1 rounded-full border ${
-                secondsLeft <= 15
-                  ? "text-seal border-seal/40 bg-paper-hi animate-bounce"
-                  : "text-gold border-paper-line bg-paper-hi"
-              }`}
-              title="เวลาที่เหลือของเทิร์นนี้ ถ้าหมดเวลาระบบจะทำรายการปลอดภัยให้อัตโนมัติ"
+              className={`panel-timer num shrink-0 font-display text-[1.05rem] px-2.5 py-1 rounded-[3px] ${secondsLeft <= 15 ? "bg-seal text-white animate-bob" : "bg-gold/30"}`}
+              title="ถ้าหมดเวลา ระบบจะเลือกทางที่ปลอดภัยให้อัตโนมัติ"
             >
-              ⏱ {secondsLeft}s
+              {secondsLeft} วิ
             </div>
           )}
         </div>
 
         <DiceTray dice={state.dice} />
 
-        {/* ===============================================
-            ข้อ 1-2: ล็อคผลลูกเต๋าก่อนทอย — เลือกคู่/คี่ และ/หรือ สูง/ต่ำ
-            เสียเงินครั้งละ DICE_LOCK_COST ต่อ 1 ตัวเลือก มีผลกับการทอยครั้งถัดไปครั้งเดียว
-            แสดงเฉพาะตอนที่ตัวเองกำลังจะทอย (ก่อนกดปุ่มทอย) เท่านั้น
-            =============================================== */}
-        {canRoll && (
-          myActiveLock ? (
-            <div className="w-full flex items-center justify-between gap-2 bg-gold/15 border border-gold/40 rounded-lg px-3 py-1.5">
-              <span className="text-[.58rem] md:text-[.78rem] text-paper">
-                ล็อคผล :{" "}
-                <b className="text-gold">{lockLabel(myActiveLock.parity, myActiveLock.range)}</b>
-                {" - ทอยได้เลย"}
-              </span>
-            </div>
-          ) : (
-            <div className="w-full flex flex-col gap-1.5 bg-paper-hi/60 border border-paper-line rounded-lg px-2.5 py-2">
-              {/* <div className="text-[.68rem] text-ink-soft">
-                ล็อคผลลูกเต๋า (จ่าย {DICE_LOCK_COST}฿ ต่อ 1 ตัวเลือก — เลือกได้ทั้งสองอย่างพร้อมกัน)
-              </div> */}
-              <div className="flex gap-1.5">
-                {(["EVEN", "ODD"] as const).map((p) => (
-                  <button
-                    key={p}
-                    className={`flex-1 rounded-md py-1.5 text-[.58rem] md:text-[.72rem] font-semibold transition ${
-                      selParity === p
-                        ? "bg-gold text-ink"
-                        : "bg-paper text-ink"
-                    }`}
-                    disabled={busy}
-                    onClick={() => setSelParity(selParity === p ? null : p)}
-                  >
-                    {p === "EVEN" ? "คู่" : "คี่"}
-                  </button>
-                ))}
-                {(["LOW", "HIGH"] as const).map((r) => (
-                  <button
-                    key={r}
-                    className={`flex-1 rounded-md py-1.5 text-[.58rem] md:text-[.72rem] font-semibold transition ${
-                      selRange === r
-                        ? "border-paer bg-gold text-ink"
-                        : "border-paper-line bg-paper text-ink hover:border-gold"
-                    }`}
-                    disabled={busy}
-                    onClick={() => setSelRange(selRange === r ? null : r)}
-                  >
-                    {r === "LOW" ? "ต่ำ" : "สูง"}
-                  </button>
-                ))}
-              </div>
-              <button
-                className="w-full rounded-md py-1.5 text-[.58rem] md:text-[.78rem] font-semibold text-felt-deep disabled:hidden disabled:cursor-not-allowed hover:brightness-105 transition"
-                style={{ background: "linear-gradient(180deg, var(--gold-bright), var(--gold))" }}
-                disabled={busy || lockCost === 0 || (me?.cash ?? 0) < lockCost}
-                title={lockCost === 0 ? "เลือกอย่างน้อยหนึ่งตัวเลือกก่อน" : `จ่าย ${lockCost} บาท ล็อคผลลูกเต๋าครั้งถัดไปเป็น "${lockLabel(selParity, selRange)}"`}
-                onClick={activateLock}
-              >
-                {lockCost > 0 ? `ล็อค ${lockLabel(selParity, selRange)} (${lockCost}฿)` : "เลือกตัวเลือกที่ต้องการล็อค"}
-              </button>
-            </div>
-          )
+        {canRoll && lock && (
+          <div className="note w-full !py-1.5">ล็อคผลไว้แล้ว: <b>{lockLabel(lock.parity, lock.range)}</b></div>
         )}
-
-        {error && (
-          <div className="w-full bg-seal/10 text-seal border border-seal/30 px-3 py-2 rounded-lg text-[.78rem]">
-            {error}
+        {canRoll && !lock && (
+          <div className="panel-lock w-full">
+            <div className="panel-kicker text-[.74rem] text-ink-soft mb-1">ล็อคผล<span className="compact-hide">ลูกเต๋า</span> ตัวเลือกละ {DICE_LOCK_COST} บาท</div>
+            <div className="flex gap-1.5">
+              {chip("คู่", selParity === "EVEN", () => setSelParity(selParity === "EVEN" ? null : "EVEN"))}
+              {chip("คี่", selParity === "ODD", () => setSelParity(selParity === "ODD" ? null : "ODD"))}
+              {chip("ต่ำ", selRange === "LOW", () => setSelRange(selRange === "LOW" ? null : "LOW"))}
+              {chip("สูง", selRange === "HIGH", () => setSelRange(selRange === "HIGH" ? null : "HIGH"))}
+            </div>
+            {lockCost > 0 && (
+              <button className="btn btn-sm w-full mt-2" disabled={busy || me.cash < lockCost}
+                onClick={() => run(() => actions.activateDiceLock(roomId, playerId, selParity, selRange))}>
+                {me.cash < lockCost ? "เงินไม่พอล็อค" : `จ่าย ${lockCost.toLocaleString()} บาท ล็อค${lockLabel(selParity, selRange)}`}
+              </button>
+            )}
           </div>
         )}
 
+        {error && <div role="alert" className="note note-error w-full">{error}</div>}
+
         {canRoll && (
-          <button
-            className="w-full border-none rounded-lg px-4 py-2 text-[.68rem] md:text-[.78rem] font-semibold text-felt-deep hover:brightness-105 disabled:opacity-60 disabled:cursor-wait transition"
-            style={{
-              background:
-                "linear-gradient(180deg, var(--gold-bright), var(--gold))",
-            }}
-            disabled={rolling || settling}
-            title={settling ? "รอแอนิเมชันตัวเดิน/ลูกเต๋าของตาที่แล้วให้จบก่อน" : undefined}
-            onClick={rollNow}
-          >
-            {rolling
-              ? "กำลังทอย..."
-              : settling
-                ? "รอแอนิเมชันจบก่อน..."
-                : state.canRollAgain
-                  ? "ทอยอีกครั้ง (Double)"
-                  : "ทอยลูกเต๋า"}
+          <button className="btn btn-primary w-full !text-base" disabled={busy} onClick={() => run(() => actions.rollDice(roomId, playerId))}>
+            {busy ? "กำลังทอย..." : state.canRollAgain ? "ได้แต้มคู่ ทอยอีกครั้ง" : "ทอยลูกเต๋า"}
           </button>
         )}
-
-        {/* ข้อ 2: ระหว่างลูกเต๋า/ตัวเดินยังเคลื่อนไหวอยู่ (settling) ห้ามกด "จัดการทรัพย์สิน"
-            หรือ "จบตา" จนกว่าแอนิเมชันของตาปัจจุบันจะแสดงผลจบก่อน กันผลลัพธ์บนกระดานสับสน */}
-        <div className="w-full flex flex-col gap-2">
-          <button
-            className="w-full border-none rounded-lg py-2.5 px-3 text-[.68rem] md:text-[.78rem] font-semibold text-felt-deep disabled:hidden disabled:cursor-not-allowed hover:brightness-105 transition"
-            style={{
-              background:
-                "linear-gradient(180deg, var(--gold-bright), var(--gold))",
-            }}
-            disabled={!isMyTurn || settling}
-            title={
-              !isMyTurn
-                ? "จัดการทรัพย์สินได้เฉพาะในเทิร์นของตัวเองเท่านั้น"
-                : settling
-                  ? "รอแอนิเมชันตัวเดิน/ลูกเต๋าจบก่อน"
-                  : undefined
-            }
-            onClick={onOpenManage}
-          >
-            จัดการทรัพย์สิน
-          </button>
-                    <button
-            className="w-full border-none rounded-lg py-2.5 px-3 text-[.68rem] md:text-[.78rem] font-semibold text-felt-deep disabled:hidden disabled:cursor-not-allowed hover:brightness-105 transition"
-            style={{
-              background:
-                "linear-gradient(180deg, var(--gold-bright), var(--gold))",
-            }}
-            disabled={!canEndTurn || busy || settling}
-            title={canEndTurn && settling ? "รอแอนิเมชันตัวเดิน/ลูกเต๋าจบก่อน" : undefined}
-            onClick={() => run(() => actions.endTurn(roomId, playerId))}
-          >
+        {canEndTurn && (
+          <button className="btn btn-primary w-full !text-base" disabled={busy} onClick={() => run(() => actions.endTurn(roomId, playerId))}>
             จบตา
           </button>
-        </div>
-
-        {!isMyTurn && (
-          <p className="text-[.68rem] md:text-[.86rem] text-paper text-center m-0">
-            รอผู้เล่นคนอื่นดำเนินการ...
-          </p>
         )}
-        {/* ข้อ 2: ตอนเป็นตาของตัวเองแต่ปุ่มต่าง ๆ ถูกซ่อนไว้ชั่วคราวเพราะแอนิเมชันยังไม่จบ
-            แสดงข้อความอธิบายไว้ กันหน้าจอดูโล่งว่างเปล่าจนดูเหมือนเกมค้าง */}
-        {isMyTurn && settling && (
-          <p className="text-[.68rem] md:text-[.86rem] text-paper text-center m-0 animate-pulse">
-            กำลังแสดงผลการทอย รอสักครู่...
-          </p>
+        {free && (
+          <button className="btn w-full" onClick={onOpenManage}>จัดการทรัพย์สิน</button>
+        )}
+        {(waiting || settling) && (
+          <p role="status" className="panel-status m-0 text-[.86rem] text-ink-soft text-center">{settling ? "กำลังเดินบนกระดาน..." : waiting}</p>
         )}
       </div>
-    </div>
+    </section>
   );
 }

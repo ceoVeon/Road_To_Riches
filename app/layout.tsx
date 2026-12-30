@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
+import PaperFilters from "@/components/ui/PaperFilters";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "ซุปเปอร์เศรษฐี — เล่นออนไลน์",
-  description: "เกมกระดานซุปเปอร์เศรษฐี เล่นออนไลน์แบบเรียลไทม์",
+  title: "ทางเดินเศรษฐี — เล่นออนไลน์",
+  description: "เกมกระดานทางเดินเศรษฐี เล่นออนไลน์แบบเรียลไทม์",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -11,12 +12,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="th">
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
-          href="https://fonts.googleapis.com/css2?family=Charmonman:wght@400;700&family=Mitr:wght@300;400;500;600;700&display=swap"
+          href="https://fonts.googleapis.com/css2?family=Chonburi&family=Mali:wght@400;500;600;700&display=swap"
           rel="stylesheet"
         />
       </head>
-      <body>{children}</body>
+      <body>
+        <PaperFilters />
+        {children}
+      </body>
     </html>
   );
 }

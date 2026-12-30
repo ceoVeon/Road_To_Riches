@@ -3,125 +3,268 @@
 @tailwind utilities;
 
 :root {
-  /* --- Watercolor Illustration palette ---
-     ผืนน้ำหนัก (felt) = สีหมึกเขียวสนจางแบบวาดสีน้ำ, กระดาษ (paper) = กระดาษสีน้ำอุ่น
-     สี group ทั้งหมดเป็นโทน "wash" ที่จางลงจากต้นฉบับ แต่ยังคงแยกแยะได้ชัดเจน */
-  --felt: #2F6B63;
-  --felt-deep: #1D423C;
-  --felt-line: rgba(251, 244, 230, 0.10);
-  --peach: #FF9A9E;
-  --paper: #FBF3E6;
-  --paper-hi: #FFFBF4;
-  --paper-line: #E4D3B4;
-  --ink: #3E3550;
-  --ink-soft: #7C7288;
-  --gold: #D9A441;
-  --gold-bright: #F0C468;
-  --gold-deep: #A9762E;
-  --seal: #AE4C3F;
-  --seal-soft: #DE988C;
-  --group-brown: #B9824A;
-  --group-purple: #9B7BC4;
-  --group-lightblue: #6FB8D9;
-  --group-pink: #E38FBB;
-  --group-orange: #ED9E5B;
-  --group-red: #D1685A;
-  --group-yellow: #E6C15A;
-  --group-green: #7FB88A;
-  --group-darkblue: #4C6FA0;
+  /* สมุดตัดแปะ: กระดาษสีทึบซ้อนกันเป็นชั้น มีเงาจริงใต้ขอบกระดาษ
+     เก็บสีเป็นช่อง RGB เพื่อให้ Tailwind ใส่ความโปร่งแสงได้ (bg-gold/15 ฯลฯ) */
+  --felt: 20 82 78;
+  --felt-deep: 13 56 55;
+  --paper: 250 249 244;
+  --paper-hi: 255 255 255;
+  --paper-line: 203 203 194;
+  --ink: 34 48 60;
+  --ink-soft: 88 100 109;
+  --gold: 245 181 46;
+  --gold-bright: 255 208 96;
+  --gold-deep: 140 88 0;
+  --seal: 205 56 33;
+  --seal-soft: 240 150 130;
+  --peach: 242 156 176;
+  --sky: 156 207 211;
 
-  /* หมึก/เม็ดสีสำหรับพู่กันสีน้ำในพื้นหลัง */
-  --wash-sky: rgba(111, 184, 217, 0.22);
-  --wash-blush: rgba(227, 143, 187, 0.18);
-  --wash-sage: rgba(127, 184, 138, 0.18);
-  --wash-mustard: rgba(217, 164, 65, 0.20);
-  --wash-plum: rgba(155, 123, 196, 0.16);
+  --group-brown: #a9754a;
+  --group-purple: #8a6bb8;
+  --group-lightblue: #6db9da;
+  --group-pink: #ee8fb0;
+  --group-orange: #f08a3c;
+  --group-red: #d8442f;
+  --group-yellow: #f3c13a;
+  --group-green: #5fae74;
+  --group-darkblue: #35619b;
+  --group-utility: #8c979d;
 
-  /* พื้นผิวกระดาษ (grain) ทำจาก SVG feTurbulence ฝังเป็น data URI */
-  --paper-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch' result='t'/%3E%3CfeColorMatrix in='t' type='matrix' values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.32 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --paper-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch' result='t'/%3E%3CfeColorMatrix in='t' type='matrix' values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0.07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
 @layer base {
-  * {
-    box-sizing: border-box;
-  }
-  html, body {
-    @apply m-0 p-0;
-  }
+  * { box-sizing: border-box; }
+  html, body { @apply m-0 p-0; }
   body {
     @apply font-body text-ink min-h-screen;
-    background-color: var(--felt-deep);
-    background-image:
-      radial-gradient(ellipse 55% 40% at 12% 8%, var(--wash-mustard), transparent 60%),
-      radial-gradient(ellipse 50% 42% at 88% 12%, var(--wash-sky), transparent 62%),
-      radial-gradient(ellipse 60% 50% at 20% 95%, var(--wash-plum), transparent 65%),
-      radial-gradient(ellipse 55% 45% at 92% 92%, var(--wash-blush), transparent 62%),
-      radial-gradient(ellipse 70% 60% at 50% 45%, var(--wash-sage), transparent 70%),
-      var(--paper-grain);
-    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, repeat;
-    background-blend-mode: normal, normal, normal, normal, normal, overlay;
-    background-attachment: fixed, fixed, fixed, fixed, fixed, fixed;
+    background-color: rgb(var(--sky));
+    background-image: var(--paper-grain);
   }
-  h1, h2, h3 {
-    @apply font-display;
-    letter-spacing: 0.01em;
+  h1, h2, h3 { @apply font-display font-normal; }
+  button { font-family: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 3px solid rgb(var(--ink)); outline-offset: 2px; }
+  ::selection { background: rgb(var(--gold)); color: rgb(var(--ink)); }
+}
+
+@layer components {
+  /* แผ่นกระดาษฉีกขอบ — พื้นกระดาษอยู่ใน ::before เพื่อให้ฟิลเตอร์ไม่ทำให้ตัวหนังสือเบี้ยว
+     และไม่ต้องคำนวณใหม่เมื่อเนื้อหาข้างในขยับ เปลี่ยนสีได้ด้วย --sheet */
+  .paper { position: relative; isolation: isolate; }
+  .paper::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background-color: var(--sheet, rgb(var(--paper)));
+    background-image: var(--paper-grain);
+    filter: url(#torn-edge) drop-shadow(0 1px 0 rgb(var(--ink) / 0.25)) drop-shadow(0 8px 9px rgb(var(--ink) / 0.3));
   }
-  button {
-    font-family: inherit;
-    cursor: pointer;
+  .paper-flat::before {
+    filter: url(#torn-edge) drop-shadow(0 1px 1px rgb(var(--ink) / 0.35));
   }
-  ::selection {
-    background: var(--gold);
-    color: var(--felt-deep);
+
+  /* แถบหัวจอ: ฉีกเฉพาะขอบล่าง */
+  .paper-top::before { inset: -12px -12px 0; }
+
+  /* เทปกาวใส แปะมุมกระดาษ */
+  .tape {
+    position: absolute;
+    width: 84px;
+    height: 24px;
+    pointer-events: none;
+    background: rgb(var(--gold-bright) / 0.72);
+    background-image: repeating-linear-gradient(90deg, rgb(255 255 255 / 0.22) 0 6px, transparent 6px 12px);
+    box-shadow: 0 1px 2px rgb(var(--ink) / 0.2);
+    clip-path: polygon(0 0, 3% 20%, 0 40%, 3% 60%, 0 80%, 3% 100%, 97% 100%, 100% 80%, 97% 60%, 100% 40%, 97% 20%, 100% 0);
   }
-  a {
-    color: inherit;
+
+  /* ปุ่มกระดาษแข็ง กดแล้วยุบลงไปติดพื้น */
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm font-semibold text-ink text-center leading-snug;
+    border: 0;
+    border-radius: 5px 9px 4px 8px / 8px 4px 9px 5px;
+    background-color: rgb(var(--paper-hi));
+    background-image: var(--paper-grain);
+    box-shadow: 0 0 0 1.5px rgb(var(--ink) / 0.75), 0 4px 0 0 rgb(var(--ink) / 0.75);
+    transition: transform 0.12s ease-out, box-shadow 0.12s ease-out, background-color 0.12s;
   }
+  .btn:hover:not(:disabled) { transform: translateY(-1px) rotate(-0.4deg); box-shadow: 0 0 0 1.5px rgb(var(--ink) / 0.75), 0 5px 0 0 rgb(var(--ink) / 0.75); }
+  .btn:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 0 0 1.5px rgb(var(--ink) / 0.75), 0 0 0 0 rgb(var(--ink) / 0.75); }
+  .btn:disabled { opacity: 0.45; }
+  .btn-primary { background-color: rgb(var(--gold)); }
+  .btn-danger { background-color: rgb(var(--seal)); color: #fff; }
+  .btn-sm { @apply px-3 py-1.5 text-[.8rem]; }
+
+  /* ช่องกรอก: เส้นปากกาบนกระดาษ */
+  .field {
+    @apply w-full px-3 py-2.5 text-base text-ink bg-paper-hi;
+    border: 1.5px solid rgb(var(--ink) / 0.55);
+    border-radius: 4px 7px 3px 6px;
+  }
+  .field:focus { outline: 3px solid rgb(var(--gold)); outline-offset: 0; border-color: rgb(var(--ink)); }
+
+  /* แผงกลางกระดานบนมือถือแคบกว่า 200px จึงย่อตามความกว้างของแผงเอง ไม่ใช่ของจอ */
+  .panel { container-type: inline-size; }
+  .die { --die: 52px; width: var(--die); height: var(--die); padding: calc(var(--die) * 0.13); }
+  .die > span { width: calc(var(--die) * 0.17); height: calc(var(--die) * 0.17); }
+  @container (max-width: 250px) {
+    .die { --die: 34px; }
+    .panel-pad { padding-inline: 12px !important; }
+    .panel .btn { padding: 8px 6px; font-size: 0.82rem !important; }
+    .panel-name { font-size: 0.8rem !important; }
+    .panel-wide { display: none; }
+  }
+
+  /* มือถือ: ย่อทั้งชุดให้เห็นปุ่มและผู้เล่นทุกคนพร้อมกันโดยไม่ต้องเลื่อน */
+  @media (orientation: portrait), (max-height: 500px) {
+    @container (max-width: 360px) {
+      .die { --die: 27px; }
+      .dice-row { gap: 7px !important; padding-block: 0 !important; }
+      .dice-sum { display: flex; align-items: center; gap: 4px; font-size: 0.68rem !important; }
+      .dice-sum b { font-size: 1.15rem !important; }
+      .panel-pad { gap: 7px !important; padding: 12px 10px 11px !important; }
+      .panel-kicker { font-size: 0.62rem !important; line-height: 1.3; white-space: nowrap; }
+      .panel-name { font-size: 0.78rem !important; line-height: 1.3; }
+      .panel-timer { font-size: 0.8rem !important; padding: 2px 7px !important; }
+      .panel-chip { padding-block: 5px !important; font-size: 0.72rem !important; }
+      .panel .btn { padding: 6px; font-size: 0.76rem !important; }
+      .panel .btn-primary { padding-block: 9px; font-size: 0.86rem !important; }
+      .panel .note, .panel-status { padding: 4px 8px !important; font-size: 0.7rem !important; line-height: 1.4; }
+      .panel-title, .panel-wide { display: none; }
+      .panel-list { padding: 7px !important; gap: 3px !important; }
+      .player-row { padding: 3px 6px !important; }
+      .player-row .token-slot { zoom: 0.62; }
+      .player-line { display: flex; align-items: center; gap: 6px; }
+      .player-line > :first-child { flex: 1; min-width: 0; font-size: 0.7rem !important; flex-wrap: nowrap; }
+      .player-cash { font-size: 0.72rem !important; }
+      .compact-hide { display: none !important; }
+      .player-chips { top: 3px !important; right: 58px !important; bottom: auto !important; flex-direction: row !important; }
+      .player-chips > * { font-size: 0.66rem !important; padding: 1px 4px !important; }
+      .log-body { padding: 7px 10px !important; }
+      .log-body li { padding-block: 3px !important; font-size: 0.66rem !important; gap: 6px !important; }
+    }
+  }
+
+  /* จอเตี้ย (จอเล็ก หรือมีแถบเบราว์เซอร์กินที่): ผู้เล่นเรียง 2 คอลัมน์ ชื่ออยู่เหนือเงิน */
+  @media (orientation: portrait) and (max-height: 740px), (orientation: landscape) and (max-height: 500px) {
+    @container (max-width: 360px) {
+      .panel-pad { gap: 5px !important; padding-block: 10px 9px !important; }
+      .panel-list { display: grid !important; grid-template-columns: 1fr 1fr; align-content: start; }
+      .player-row { padding: 2px 4px !important; }
+      .player-row > div { gap: 5px !important; }
+      .player-line { display: block; line-height: 1.25; }
+      .player-line > :first-child { font-size: 0.6rem !important; }
+      .player-cash { font-size: 0.68rem !important; line-height: 1.25; }
+      .player-me { display: none; }
+      .player-chips { right: 2px !important; top: 1px !important; }
+    }
+    @container (max-width: 160px) {
+      .panel-list { padding: 5px !important; }
+      .player-row { padding-inline: 3px !important; }
+      .player-row > div { gap: 3px !important; }
+      .player-row .token-slot { zoom: 0.48; }
+      .player-cash { font-size: 0.62rem !important; }
+    }
+  }
+
+  /* มือถือแนวนอน: เตี้ยมาก จึงวางลูกเต๋าข้างชื่อตา และปุ่มสองปุ่มข้างกัน */
+  @media (orientation: landscape) and (max-height: 500px) {
+    @container (max-width: 360px) {
+      .panel-pad { padding-block: 7px !important; display: grid !important; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-content: safe center; align-items: center; }
+      .panel-pad > * { grid-column: 1 / -1; }
+      .panel-pad > .panel-head { grid-column: 1; }
+      .panel-pad > .dice-row { grid-column: 2; }
+      .panel-pad > .btn { grid-column: auto; padding: 8px 2px; font-size: 0.72rem !important; white-space: nowrap; }
+      .dice-row { gap: 5px !important; justify-content: flex-end !important; }
+      .dice-sum { min-width: 0 !important; gap: 3px !important; }
+      .die { --die: 23px; }
+    }
+  }
+
+  @media (orientation: landscape) and (max-height: 500px) { .panel > .tape { display: none; } }
+  @media (orientation: portrait) and (max-width: 420px) {
+    .cut-title-sm { zoom: 0.74; }
+  }
+
+  /* ป้ายเล็ก */
+  .tag {
+    @apply inline-block px-1.5 py-0.5 text-[.68rem] font-medium leading-tight whitespace-nowrap text-ink;
+    border-radius: 2px 4px 2px 3px;
+    background: rgb(var(--gold-bright));
+  }
+
+  .note { @apply px-3 py-2 text-[.82rem] leading-relaxed text-ink bg-gold/20; border-left: 4px solid rgb(var(--gold)); }
+  .note-error { @apply bg-seal/10 text-seal; border-left-color: rgb(var(--seal)); }
+
+  /* บรรทัดรายละเอียดบนโฉนด */
+  .deed-row { @apply flex justify-between gap-3 py-1.5 text-[.84rem]; border-bottom: 1.5px dashed rgb(var(--paper-line)); }
+  .deed-row b { @apply font-semibold text-right; }
+}
+
+/* แจ้งเตือนเงิน: ได้เงิน = เด้งขึ้นมาแล้วลอยขึ้นไป, เสียเงิน = ตกลงมาสั่นแล้วร่วงลง */
+@keyframes money-gain {
+  0% { opacity: 0; transform: translateY(60px) scale(0.5) rotate(-8deg); }
+  9% { opacity: 1; transform: translateY(-8px) scale(1.12) rotate(2deg); }
+  15%, 82% { opacity: 1; transform: translateY(0) scale(1) rotate(-1.5deg); }
+  100% { opacity: 0; transform: translateY(-60px) scale(0.9) rotate(3deg); }
+}
+@keyframes money-loss {
+  0% { opacity: 0; transform: translateY(-60px) rotate(6deg); }
+  8% { opacity: 1; transform: translateY(6px) rotate(-3deg); }
+  12% { transform: translateX(-9px) rotate(-3deg); }
+  16% { transform: translateX(8px) rotate(2deg); }
+  20% { transform: translateX(-5px) rotate(-1deg); }
+  24%, 82% { opacity: 1; transform: translate(0) rotate(1.5deg); }
+  100% { opacity: 0; transform: translateY(90px) rotate(12deg); }
+}
+@keyframes money-coin {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.3); }
+  25% { opacity: 1; }
+  60% { opacity: 1; transform: translate(var(--x), var(--y)) rotate(200deg); }
+  100% { opacity: 0; transform: translate(calc(var(--x) * 1.15), 70px) rotate(420deg); }
+}
+@keyframes money-chip {
+  0% { opacity: 0; transform: scale(2) rotate(-12deg); }
+  8%, 82% { opacity: 1; transform: scale(1) rotate(-2deg); }
+  100% { opacity: 0; transform: translateY(-14px); }
+}
+.money-gain { animation: money-gain 3s ease-out both; }
+.money-loss { animation: money-loss 3s ease-out both; }
+.money-chip { animation: money-chip 3s ease-out both; }
+.money-coin {
+  position: absolute; left: 50%; top: 30%; width: 26px; height: 26px; margin-left: -13px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%; border: 2px solid #fff; background: rgb(var(--gold)); color: rgb(var(--ink));
+  font-size: 0.8rem; font-weight: 700;
+  animation: money-coin 1.1s ease-out both;
 }
 
 @layer utilities {
-  .num {
-    font-variant-numeric: tabular-nums;
-  }
-  /* ผืนกระดานตรงกลาง — วาดเป็นแอ่งสีน้ำเขียวเข้ม ซ้อนด้วยเม็ดสีจางๆ และเกรนกระดาษ
-     แทนเส้นตารางผ้าสักหลาดแบบคาสิโนเดิม */
-  .board-felt-texture {
-    background-color: var(--felt);
-    background-image:
-      radial-gradient(ellipse 45% 35% at 22% 20%, rgba(240, 196, 104, 0.16), transparent 65%),
-      radial-gradient(ellipse 40% 40% at 78% 24%, rgba(222, 152, 140, 0.14), transparent 65%),
-      radial-gradient(ellipse 55% 45% at 50% 82%, rgba(155, 123, 196, 0.14), transparent 68%),
-      var(--paper-grain);
-    background-blend-mode: normal, normal, normal, overlay;
-    background-repeat: no-repeat, no-repeat, no-repeat, repeat;
-  }
-  /* กระดาษของช่อง/การ์ด/แผงต่างๆ ให้มีเกรนสีน้ำจางๆ ทับอยู่เสมอ */
-  .bg-paper,
-  .bg-paper-hi {
-    background-image: var(--paper-grain);
-    background-blend-mode: overlay;
-    background-repeat: repeat;
-  }
+  .num { font-variant-numeric: tabular-nums; }
   .jail-bars::before {
     content: "";
     position: absolute;
     inset: 0;
-    background: repeating-linear-gradient(90deg, rgba(62, 53, 80, 0.82) 0 4px, transparent 4px 13px);
+    z-index: 1;
+    background: repeating-linear-gradient(90deg, rgb(var(--ink) / 0.85) 0 4px, transparent 4px 13px);
   }
-  .scrollbar-thin {
-    scrollbar-width: thin;
+  .scrollbar-thin { scrollbar-width: thin; scrollbar-color: rgb(var(--ink) / 0.35) transparent; }
+  .perspective-800 { perspective: 800px; }
+  .preserve-3d { transform-style: preserve-3d; }
+  .backface-hidden { backface-visibility: hidden; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
-  .perspective-800 {
-    perspective: 800px;
-  }
-  .preserve-3d {
-    transform-style: preserve-3d;
-  }
-  .backface-hidden {
-    backface-visibility: hidden;
-  }
-  /* กรอบขอบไม่เท่ากันแบบกระดาษวาดด้วยมือ ใช้กับการ์ด/แผงหลักเพื่อลดความ "เป๊ะ" แบบดิจิทัล */
-  .watercolor-card {
-    border-radius: 26px 22px 28px 20px / 22px 26px 20px 28px;
-  }
+  /* แจ้งเตือนเงินต้องยังเห็นอยู่แม้ปิดแอนิเมชัน (React เป็นคนเอาออกเมื่อครบเวลา) */
+  .money-gain, .money-loss, .money-chip { animation: none !important; }
+  .money-coin { display: none; }
 }

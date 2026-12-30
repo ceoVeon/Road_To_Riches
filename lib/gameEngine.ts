@@ -89,7 +89,12 @@ export function normalizeState(state: GameState): GameState {
     if (state.diceLock.parity === undefined) state.diceLock.parity = null;
     if (state.diceLock.range === undefined) state.diceLock.range = null;
   }
+  if (!state.pending) state.pending = { kind: "NONE" };
   if (state.players) {
+    // onDisconnect ของผู้เล่นที่ออกจากห้องไปแล้วอาจเขียน { connected: false } ค้างไว้โดยไม่มีข้อมูลอื่น — ตัดทิ้ง
+    for (const [id, p] of Object.entries(state.players)) {
+      if (!p || !p.id) delete state.players[id];
+    }
     Object.values(state.players).forEach((p) => {
       if (!Array.isArray(p.properties)) p.properties = [];
       // ผู้เล่นเก่าจากก่อนอัปเดตกฎ (ข้อ 2, 3) อาจไม่มีฟิลด์เหล่านี้ ให้ตั้งค่าเริ่มต้นเป็น 0
@@ -108,7 +113,7 @@ export function normalizeState(state: GameState): GameState {
   // ---------------------------------------------------------------------
   if (state.properties) {
     Object.values(state.properties).forEach((ps) => {
-      if (ps.ownerId === undefined) ps.ownerId = null;
+      if (ps && ps.ownerId === undefined) ps.ownerId = null;
     });
   }
   if (state.pending) {
@@ -224,9 +229,39 @@ export function addBot(state: GameState): GameState {
   const s = clone(state);
   if (Object.keys(s.players).length >= 6) return s;
   const id = nid("bot");
-  const bot = makePlayer(id, `บอท ${Object.keys(s.players).length + 1}`, false);
+  const names = new Set(Object.values(s.players).map((p) => p.name));
+  let n = 1;
+  while (names.has(`บอท ${n}`)) n += 1;
+  const bot = makePlayer(id, `บอท ${n}`, false);
   bot.isBot = true; bot.isReady = true;
   return addPlayer(s, bot);
+}
+
+/**
+ * ออกจากห้องรอเอง หรือหัวห้องนำผู้เล่น/บอทออก
+ * ถ้าหัวห้องออก จะโอนสิทธิ์ให้ผู้เล่นจริงคนถัดไป ถ้าไม่เหลือผู้เล่นจริงเลยคืนค่า null (ลบห้อง)
+ */
+export function removePlayer(state: GameState, requesterId: string, targetId: string): GameState | null {
+  const s = clone(state);
+  if (s.status !== "WAITING") throw new Error("นำผู้เล่นออกได้เฉพาะตอนอยู่ในห้องรอ");
+  if (requesterId !== targetId && s.hostId !== requesterId) throw new Error("เฉพาะหัวห้องเท่านั้นที่นำผู้เล่นออกได้");
+  const target = s.players[targetId];
+  if (!target) return s;
+  delete s.players[targetId];
+  pushLog(s, `${target.name} ออกจากห้อง`);
+  if (s.hostId === targetId) {
+    const humans = Object.values(s.players).filter((p) => !p.isBot);
+    const next = humans.find((p) => p.connected) || humans[0];
+    if (!next) return null;
+    transferHost(s, next.id);
+  }
+  return s;
+}
+
+function transferHost(state: GameState, nextHostId: string) {
+  Object.values(state.players).forEach((p) => { p.isHost = p.id === nextHostId; });
+  state.hostId = nextHostId;
+  state.players[nextHostId].isReady = true;
 }
 
 export function startGame(state: GameState, requesterId: string): GameState {
@@ -261,8 +296,13 @@ export function startGame(state: GameState, requesterId: string): GameState {
 // ให้ผู้เล่นกดพร้อม แล้วเริ่มเกมใหม่ได้ทันทีโดยไม่ต้องออกจากห้อง
 export function resetToLobby(state: GameState, requesterId: string): GameState {
   const s = clone(state);
-  if (s.hostId !== requesterId) throw new Error("เฉพาะเจ้าของห้องเท่านั้นที่เริ่มเกมใหม่ได้");
   if (s.status !== "FINISHED") throw new Error("เกมยังไม่จบ");
+  if (!s.players[requesterId]) throw new Error("ไม่พบผู้เล่นนี้ในห้อง");
+  if (s.hostId !== requesterId) {
+    // หัวห้องหลุดไปแล้ว ให้คนที่ยังอยู่รับช่วงต่อได้ ไม่อย่างนั้นทั้งห้องจะค้างอยู่หน้าจบเกม
+    if (s.players[s.hostId]?.connected) throw new Error("เฉพาะเจ้าของห้องเท่านั้นที่เริ่มเกมใหม่ได้");
+    transferHost(s, requesterId);
+  }
 
   const properties: Record<number, PropertyState> = {};
   BOARD.forEach((t) => {
@@ -279,6 +319,7 @@ export function resetToLobby(state: GameState, requesterId: string): GameState {
     p.consecutiveDoubles = 0;
     p.jailFreeCards = 0;
     p.status = "ACTIVE";
+    delete p.eliminatedAt;
     p.laps = 0;
     p.housesBuiltThisTurn = 0;
     p.housesBuiltThisLap = 0;
@@ -314,7 +355,14 @@ function requireCurrentPlayer(state: GameState, playerId: string) {
 // ข้อ 1: จัดการทรัพย์สิน (สร้าง/ขายบ้าน-โรงแรม, จำนอง/ไถ่ถอน) ได้เฉพาะในเทิร์นของตัวเองเท่านั้น
 function requireOwnTurn(state: GameState, playerId: string) {
   if (state.status !== "PLAYING") throw new Error("เกมยังไม่เริ่ม");
-  if (state.currentPlayerId !== playerId) throw new Error("จัดการทรัพย์สินได้เฉพาะในเทิร์นของตัวเองเท่านั้น");
+  // ผู้ที่ติดหนี้ (เช่น โดนการ์ดเก็บเงินในตาของคนอื่น) ต้องขาย/จำนองได้แม้ไม่ใช่ตาของตัวเอง
+  const inDebt = state.pending.kind === "BANKRUPT" && state.pending.playerId === playerId;
+  if (state.currentPlayerId !== playerId && !inDebt) throw new Error("จัดการทรัพย์สินได้เฉพาะในเทิร์นของตัวเองเท่านั้น");
+}
+
+// ห้ามใช้เงินระหว่างประมูล ไม่อย่างนั้นผู้นำราคาอาจมีเงินไม่พอจ่ายตอนชนะ
+function requireNoAuction(state: GameState) {
+  if (state.pending.kind === "AUCTION") throw new Error("รอให้การประมูลจบก่อน");
 }
 
 // ===================== ล็อคผลลูกเต๋าก่อนทอย (ข้อ 1, 2) =====================
@@ -382,7 +430,9 @@ export function rollDice(state: GameState, playerId: string): GameState {
   }
 
   movePlayer(s, playerId, d1 + d2);
-  if (isDouble && s.pending.kind === "NONE" && !player.inJail) {
+  // ได้ทอยอีกครั้งเสมอเมื่อออก Double แม้ช่องที่ตกจะมีเหตุการณ์ค้าง (ซื้อที่ดิน/การ์ด/ประมูล)
+  // requireCurrentPlayer กันการทอยไว้ให้แล้วจนกว่าเหตุการณ์จะจบ และ sendToJail จะล้างสิทธิ์นี้เอง
+  if (isDouble && !player.inJail) {
     s.canRollAgain = true;
   }
   return s;
@@ -495,14 +545,16 @@ export function declineProperty(state: GameState, playerId: string): GameState {
   return s;
 }
 
-const AUCTION_STEP = 100;
+export const AUCTION_STEP = 100;
 
-export function placeBid(state: GameState, playerId: string): GameState {
+export function placeBid(state: GameState, playerId: string, amount?: number): GameState {
   const s = clone(state);
   if (s.pending.kind !== "AUCTION") throw new Error("ไม่มีการประมูลอยู่ในขณะนี้");
   const p = s.pending;
   if (!p.activeBidders.includes(playerId)) throw new Error("ท่านไม่ได้อยู่ในการประมูลนี้แล้ว");
-  const next = p.currentBid + AUCTION_STEP;
+  if (p.leaderId === playerId) throw new Error("ท่านเป็นผู้เสนอราคาสูงสุดอยู่แล้ว");
+  const next = amount ?? p.currentBid + AUCTION_STEP;
+  if (next < p.currentBid + AUCTION_STEP) throw new Error("ต้องเสนอราคาสูงกว่าราคาปัจจุบัน");
   if (s.players[playerId].cash < next) throw new Error("เงินไม่พอเสนอราคานี้");
   p.currentBid = next;
   p.leaderId = playerId;
@@ -545,6 +597,7 @@ function resolveAuctionIfDone(state: GameState) {
     pushLog(state, `ไม่มีผู้เสนอราคา — ที่ดินยังคงเป็นของธนาคาร`);
   }
   state.pending = { kind: "NONE" };
+  settleState(state);
 }
 
 // ===================== บ้าน / โรงแรม / จำนอง =====================
@@ -552,6 +605,7 @@ function resolveAuctionIfDone(state: GameState) {
 export function buildHouse(state: GameState, playerId: string, tileId: number): GameState {
   const s = clone(state);
   requireOwnTurn(s, playerId); // ข้อ 1
+  requireNoAuction(s);
   const def = propertyDef(tileId);
   if (!def || !def.canBuild) throw new Error("สร้างสิ่งปลูกสร้างที่นี่ไม่ได้");
   const ps = s.properties[tileId];
@@ -578,6 +632,7 @@ export function buildHouse(state: GameState, playerId: string, tileId: number): 
 export function buildHotel(state: GameState, playerId: string, tileId: number): GameState {
   const s = clone(state);
   requireOwnTurn(s, playerId); // ข้อ 1
+  requireNoAuction(s);
   const def = propertyDef(tileId);
   if (!def || !def.canBuild) throw new Error("สร้างสิ่งปลูกสร้างที่นี่ไม่ได้");
   const ps = s.properties[tileId];
@@ -606,11 +661,13 @@ export function sellBuilding(state: GameState, playerId: string, tileId: number)
     ps.houses = MAX_HOUSES - 1;
     const refund = Math.floor(def.housePrice / 2);
     player.cash += refund;
+    pushTx(s, "BUILDING_SALE", refund, "BANK", playerId);
     pushLog(s, `${player.name} ขายโรงแรมที่ "${def.name}" ได้ ${refund.toLocaleString()} บาท`, "money");
   } else if (ps.houses > 0) {
     ps.houses -= 1;
     const refund = Math.floor(def.housePrice / 2);
     player.cash += refund;
+    pushTx(s, "BUILDING_SALE", refund, "BANK", playerId);
     pushLog(s, `${player.name} ขายบ้านที่ "${def.name}" ได้ ${refund.toLocaleString()} บาท`, "money");
   } else {
     throw new Error("ไม่มีบ้านหรือโรงแรมให้ขาย");
@@ -640,6 +697,7 @@ export function mortgageProperty(state: GameState, playerId: string, tileId: num
 export function redeemProperty(state: GameState, playerId: string, tileId: number): GameState {
   const s = clone(state);
   requireOwnTurn(s, playerId); // ข้อ 1
+  requireNoAuction(s);
   const def = propertyDef(tileId);
   if (!def) throw new Error("ไม่พบที่ดิน");
   const ps = s.properties[tileId];
@@ -704,6 +762,7 @@ export function acknowledgeCard(state: GameState, playerId: string): GameState {
         pushTx(s, "CARD_PENALTY", card.value || 0, playerId, other.id);
       }
       pushLog(s, `${player.name} จ่ายเงินให้ผู้เล่นทุกคน คนละ ${(card.value || 0).toLocaleString()} บาท`, "warn");
+      handleBankruptCheck(s, playerId, "BANK");
       break;
     case "GET_OUT_OF_JAIL_FREE":
       player.jailFreeCards += 1;
@@ -720,6 +779,7 @@ export function acknowledgeCard(state: GameState, playerId: string): GameState {
       }
       break;
   }
+  settleState(s); // การ์ด "ทุกคนจ่ายให้ท่าน" อาจทำให้ผู้เล่นคนอื่นเงินติดลบ
   return s;
 }
 
@@ -786,7 +846,10 @@ export function rollForJail(state: GameState, playerId: string): GameState {
       pushLog(s, `${player.name} ครบ 3 ตาในคุก ถูกหักค่าปรับ ${JAIL_FINE} บาทและปล่อยตัว`, "warn");
       handleBankruptCheck(s, playerId, "BANK");
       s.hasRolledThisTurn = true;
-      if (s.pending.kind === "NONE") movePlayer(s, playerId, d1 + d2);
+      // TS จำ pending เดิมไว้จาก requireCurrentPlayer ไม่ได้ จึงอ่านผ่านตัวแปรใหม่
+      const pend = s.pending as PendingKind;
+      if (pend.kind === "BANKRUPT") pend.resumeSteps = d1 + d2; // หาเงินครบแล้วค่อยเดินต่อ
+      else movePlayer(s, playerId, d1 + d2);
     } else {
       s.hasRolledThisTurn = true;
     }
@@ -817,12 +880,62 @@ function handleBankruptCheck(state: GameState, playerId: string, creditor: strin
 }
 
 function clearBankruptIfSolvent(state: GameState, playerId: string) {
-  if (state.pending.kind === "BANKRUPT" && state.pending.playerId === playerId) {
-    if (state.players[playerId].cash >= 0) {
-      state.pending = { kind: "NONE" };
-      pushLog(state, `${state.players[playerId].name} มีเงินเพียงพอแล้ว ดำเนินเกมต่อ`, "money");
-    }
+  const pend = state.pending;
+  if (pend.kind !== "BANKRUPT" || pend.playerId !== playerId) return;
+  const player = state.players[playerId];
+  if (player.cash < 0) {
+    pend.amountOwed = -player.cash; // ให้ยอดที่ขาดลดลงตามที่ขาย/จำนองไปแล้ว
+    return;
   }
+  state.pending = { kind: "NONE" };
+  pushLog(state, `${player.name} มีเงินเพียงพอแล้ว ดำเนินเกมต่อ`, "money");
+  if (pend.resumeSteps) movePlayer(state, playerId, pend.resumeSteps);
+  settleState(state);
+}
+
+/**
+ * เรียกหลังเหตุการณ์ค้างจบลง เพื่อไม่ให้เกมค้าง:
+ * 1) ยังมีผู้เล่นเงินติดลบอยู่ -> ให้คนนั้นจัดการหนี้ก่อน (ทีละคน)
+ * 2) เจ้าของตาปัจจุบันออกจากเกมไปแล้ว -> ส่งตาต่อ
+ */
+function settleState(state: GameState) {
+  if (state.status !== "PLAYING" || state.pending.kind !== "NONE") return;
+  const current = state.currentPlayerId ? state.players[state.currentPlayerId] : null;
+  const currentIsOut = !current || current.status === "BANKRUPT";
+  const debtor = activePlayers(state).find((p) => p.cash < 0);
+  if (debtor) {
+    // หนี้ที่ค้างหลายคนพร้อมกันเกิดจากการ์ดเก็บเงินของเจ้าของตาเท่านั้น
+    const creditor = currentIsOut || current!.id === debtor.id ? "BANK" : current!.id;
+    handleBankruptCheck(state, debtor.id, creditor);
+    return;
+  }
+  if (currentIsOut) advanceTurn(state);
+}
+
+/** เหลือผู้เล่นคนเดียว = จบเกม จัดอันดับโดยผู้ชนะมาก่อน ตามด้วยคนที่อยู่รอดนานกว่า */
+function finishIfOneLeft(state: GameState): boolean {
+  const remaining = activePlayers(state);
+  if (remaining.length > 1) return false;
+  const winner = remaining[0];
+  if (winner) winner.status = "WINNER";
+  const rankings = Object.values(state.players)
+    .sort((a, b) => (b.eliminatedAt ?? Infinity) === (a.eliminatedAt ?? Infinity)
+      ? 0 : (b.eliminatedAt ?? Infinity) - (a.eliminatedAt ?? Infinity))
+    .map((p) => ({ playerId: p.id, netWorth: netWorth(state, p.id) }));
+  state.status = "FINISHED";
+  state.pending = { kind: "GAME_OVER", rankings };
+  pushLog(state, `เกมจบแล้ว! ผู้ชนะคือ ${winner ? winner.name : "-"}`, "danger");
+  return true;
+}
+
+function eliminate(state: GameState, player: Player) {
+  player.properties = [];
+  player.cash = 0;
+  player.inJail = false;
+  player.jailFreeCards = 0;
+  player.status = "BANKRUPT";
+  // ลำดับการออก ใช้จัดอันดับตอนจบเกม
+  player.eliminatedAt = Object.values(state.players).filter((p) => p.eliminatedAt !== undefined).length + 1;
 }
 
 export function declareBankrupt(state: GameState, playerId: string): GameState {
@@ -841,25 +954,10 @@ export function declareBankrupt(state: GameState, playerId: string): GameState {
       ps.ownerId = null; ps.mortgaged = false;
     }
   }
-  player.properties = [];
-  player.cash = 0;
-  player.status = "BANKRUPT";
+  eliminate(s, player);
   pushLog(s, `${player.name} ประกาศล้มละลายและออกจากเกม`, "danger");
   s.pending = { kind: "NONE" };
-
-  const remaining = activePlayers(s);
-  if (remaining.length <= 1) {
-    const winner = remaining[0];
-    if (winner) { winner.status = "WINNER"; }
-    const rankings = Object.values(s.players)
-      .map((p) => ({ playerId: p.id, netWorth: netWorth(s, p.id) }))
-      .sort((a, b) => b.netWorth - a.netWorth);
-    s.status = "FINISHED";
-    s.pending = { kind: "GAME_OVER", rankings };
-    pushLog(s, `เกมจบแล้ว! ผู้ชนะคือ ${winner ? winner.name : "-"}`, "danger");
-  } else if (s.currentPlayerId === playerId) {
-    advanceTurn(s);
-  }
+  if (!finishIfOneLeft(s)) settleState(s);
   return s;
 }
 
@@ -880,6 +978,8 @@ export function leaveGame(state: GameState, playerId: string): GameState {
     s.pending.playerId === playerId
   ) {
     s.pending = { kind: "NONE" };
+  } else if (s.pending.kind === "BANKRUPT" && s.pending.creditor === playerId) {
+    s.pending.creditor = null; // เจ้าหนี้ออกไปแล้ว ที่ดินของลูกหนี้ต้องคืนธนาคารแทน
   } else if (s.pending.kind === "AUCTION") {
     const p = s.pending;
     if (p.leaderId === playerId) {
@@ -889,7 +989,6 @@ export function leaveGame(state: GameState, playerId: string): GameState {
     } else if (p.activeBidders.includes(playerId)) {
       p.activeBidders = p.activeBidders.filter((id) => id !== playerId);
       if (!p.passedIds.includes(playerId)) p.passedIds.push(playerId);
-      resolveAuctionIfDone(s);
     }
   }
 
@@ -901,35 +1000,12 @@ export function leaveGame(state: GameState, playerId: string): GameState {
     ps.ownerId = null;
     ps.mortgaged = false;
   }
-  player.properties = [];
-  player.cash = 0;
-  player.inJail = false;
-  player.status = "BANKRUPT";
+  eliminate(s, player);
   pushLog(s, `${player.name} ออกจากเกม — ถือว่าล้มละลายและหลุดจากการแข่งขันทันที`, "danger");
 
-  const remaining = activePlayers(s);
-  if (remaining.length <= 1) {
-    const winner = remaining[0];
-    if (winner) winner.status = "WINNER";
-    const rankings = Object.values(s.players)
-      .map((pl) => ({ playerId: pl.id, netWorth: netWorth(s, pl.id) }))
-      .sort((a, b) => b.netWorth - a.netWorth);
-    s.status = "FINISHED";
-    s.pending = { kind: "GAME_OVER", rankings };
-    pushLog(s, `เกมจบแล้ว! ผู้ชนะคือ ${winner ? winner.name : "-"}`, "danger");
-    return s;
-  }
-
-  // กันเกมค้าง: ถ้าตอนนี้ไม่มีเหตุการณ์ค้างเหลือแล้ว แต่ผู้เล่นที่ถือตาปัจจุบันอยู่ดันกลายเป็น
-  // ผู้เล่นที่เพิ่งออกไป (ล้มละลาย) — ไม่ว่าจะออกไปตอนเป็นเจ้าของตาเอง หรือเป็นผู้นำประมูลที่ถูกยกเลิกไป
-  // ให้ส่งต่อตาไปยังผู้เล่นคนถัดไปที่ยังเล่นอยู่ทันที ไม่ปล่อยให้เกมค้างรอผู้เล่นที่ไม่อยู่แล้ว
-  if (s.pending.kind === "NONE") {
-    const cp = s.currentPlayerId ? s.players[s.currentPlayerId] : null;
-    if (!cp || cp.status === "BANKRUPT") {
-      advanceTurn(s);
-    }
-  }
-
+  if (finishIfOneLeft(s)) return s;
+  resolveAuctionIfDone(s);
+  settleState(s); // ถ้าคนที่ออกเป็นเจ้าของตา ส่งตาต่อทันที
   return s;
 }
 
@@ -946,6 +1022,7 @@ function advanceTurn(state: GameState) {
       state.turnNumber += 1;
       state.hasRolledThisTurn = false;
       state.canRollAgain = false;
+      state.diceLock = null; // กันล็อคของคนที่ออกไปแล้วค้าง จนคนอื่นล็อคไม่ได้
       // ข้อ 1: "ไม่" เคลียร์ state.dice ตรงนี้ — ปล่อยให้ค่าลูกเต๋าล่าสุดที่ทอยไปค้างแสดงผลอยู่
       // (ให้ทุกคนยังเห็นผลการทอยของผู้เล่นคนก่อนหน้าได้ แม้จะจบตาไปแล้ว) จนกว่าผู้เล่นคนถัดไป
       // จะทอยลูกเต๋าจริง ๆ (rollSeq เปลี่ยน) แอนิเมชันลูกเต๋าใน DiceTray ถึงจะเริ่มใหม่ทับค่าเดิม
@@ -976,13 +1053,31 @@ export type AutoAction =
   | { type: "BUY" }
   | { type: "DECLINE" }
   | { type: "ACK_CARD" }
-  | { type: "PLACE_BID" }
+  | { type: "PLACE_BID"; amount: number }
   | { type: "FOLD_AUCTION" }
   | { type: "DECLARE_BANKRUPT" }
   | { type: "SELL_BUILDING"; tileId: number }
   | { type: "MORTGAGE"; tileId: number }
   | { type: "BUILD_HOUSE"; tileId: number }
   | { type: "END_TURN" };
+
+/**
+ * ราคาที่บอทจะเสนอครั้งถัดไป หรือ null ถ้าแพงเกินไป
+ * เพดานของบอทแต่ละตัวต่างกันตามที่ดิน (90-115% ของราคาเต็ม) เดาไม่ได้ว่าจะหยุดตรงไหน
+ * แต่คงที่ตลอดการประมูล และสู้เพิ่มอีก 25% ถ้ามีคนถือที่ดินกลุ่มสีเดียวกันอยู่แล้ว (รวมตัวเอง)
+ */
+function botBid(state: GameState, bot: Player, tileId: number, currentBid: number): number | null {
+  const def = propertyDef(tileId)!;
+  const hash = [...`${bot.id}:${tileId}:${state.turnNumber}`].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const groupInPlay = groupTileIds(def.group).some((id) => id !== tileId && state.properties[id].ownerId);
+  const worth = def.price * (0.9 + (hash % 26) / 100 + (groupInPlay ? 0.25 : 0));
+  const limit = Math.floor(Math.min(worth, bot.cash - 300) / AUCTION_STEP) * AUCTION_STEP;
+  const min = currentBid + AUCTION_STEP;
+  if (min > limit) return null;
+  // เปิดที่ราวครึ่งราคา แล้วขยับทีละราว 5% การประมูลจะได้ไม่ยืดเยื้อ
+  const target = currentBid < def.price * 0.5 ? def.price * 0.5 : currentBid + def.price * 0.05;
+  return Math.min(limit, Math.max(min, Math.round(target / AUCTION_STEP) * AUCTION_STEP));
+}
 
 /**
  * ตัดสินใจ Action ให้อัตโนมัติแทนผู้เล่น ใช้ได้ 2 กรณี:
@@ -1015,17 +1110,15 @@ export function getAutoAction(
   if (state.pending.kind === "AUCTION") {
     const p = state.pending;
     if (!p.activeBidders.includes(playerId)) return null;
-    // ข้อ 4: ตอนนี้ผู้นำราคาก็ต้องกดถอนตัวเองด้วยเพื่อให้ประมูลจบได้ (ไม่ auto-จบให้อีกต่อไป)
-    // เมื่อเป็นผู้นำราคาอยู่แล้ว ไม่มีเหตุผลต้องเสนอราคาแข่งกับตัวเอง จึงถอนตัวทันทีเพื่อ
-    // "ล็อก" ราคาที่เสนอไว้ รอผู้เล่นคนอื่นตัดสินใจ ถ้ามีคนเสนอสูงกว่าภายหลังค่อยกลับมาลุ้นใหม่ไม่ได้
-    // (บอทไม่ไล่บิดคืน) แต่เพียงพอสำหรับพฤติกรรมบอทที่เรียบง่ายและไม่ทำให้การประมูลค้าง
-    if (p.leaderId === playerId) return { type: "FOLD_AUCTION" };
+    if (p.leaderId === playerId) {
+      // บอทที่นำอยู่ต้องอยู่สู้จนคู่แข่งถอนหมด ถ้าถอนก่อน คนอื่นจะเสนอทับแค่ +100 แล้วได้ที่ดินไปในราคาถูก
+      // ผู้เล่นจริงที่หมดเวลาถอนได้เลย เพราะราคาที่เสนอไว้ยังมีผลอยู่
+      const hasRival = p.activeBidders.some((id) => id !== playerId);
+      return opts.aggressive && hasRival ? null : { type: "FOLD_AUCTION" };
+    }
     if (!opts.aggressive) return { type: "FOLD_AUCTION" };
-    const def = propertyDef(p.tileId)!;
-    const nextBid = p.currentBid + AUCTION_STEP;
-    const maxWilling = Math.floor(def.price * 0.9);
-    if (nextBid <= maxWilling && player.cash - nextBid >= 300) return { type: "PLACE_BID" };
-    return { type: "FOLD_AUCTION" };
+    const amount = botBid(state, player, p.tileId, p.currentBid);
+    return amount === null ? { type: "FOLD_AUCTION" } : { type: "PLACE_BID", amount };
   }
 
   if (state.pending.kind === "BANKRUPT" && state.pending.playerId === playerId) {
@@ -1074,6 +1167,11 @@ export function getAutoAction(
   }
 
   return null;
+}
+
+/** ทุก Action ในเกมเขียนบันทึก 1 บรรทัดขึ้นไป จึงใช้ id บรรทัดล่าสุดเป็น "เวอร์ชัน" ของ state ได้ */
+export function stateRevision(state: GameState): string {
+  return `${state.turnNumber}:${state.logs[state.logs.length - 1]?.id ?? ""}`;
 }
 
 export { netWorth, currentRent, groupTileIds };

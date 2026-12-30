@@ -1,106 +1,84 @@
 "use client";
-import { useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createRoom, findRoomByCode, getSavedName } from "@/lib/roomService";
+import { createRoom, findRoomByCode, getSavedName, saveName } from "@/lib/roomService";
+import BangkokScene from "@/components/ui/BangkokScene";
+import CutTitle from "@/components/ui/CutTitle";
 
 export default function HomePage() {
   const router = useRouter();
   const [mode, setMode] = useState<"create" | "join">("create");
-  const [name, setName] = useState(getSavedName());
+  const [name, setName] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function handleCreate() {
-    if (!name.trim()) { setError("กรุณากรอกชื่อผู้เล่น"); return; }
-    setBusy(true); setError("");
+  // อ่าน localStorage หลัง mount เท่านั้น ไม่อย่างนั้น HTML จากเซิร์ฟเวอร์กับเบราว์เซอร์จะไม่ตรงกัน
+  useEffect(() => { setName((n) => n || getSavedName()); }, []);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (!name.trim()) { setError("กรอกชื่อผู้เล่นก่อน"); return; }
+    if (mode === "join" && !code.trim()) { setError("กรอกรหัสห้องก่อน"); return; }
+    setBusy(true);
+    setError("");
     try {
-      const { roomId } = await createRoom(name.trim());
-      router.push(`/room/${roomId}`);
-    } catch (e: any) {
-      setError(e.message || "สร้างห้องไม่สำเร็จ");
+      if (mode === "create") {
+        const { roomId } = await createRoom(name.trim());
+        router.push(`/room/${roomId}`);
+      } else {
+        const roomId = await findRoomByCode(code);
+        if (!roomId) { setError("ไม่พบห้องรหัสนี้ ตรวจรหัสกับเจ้าของห้องอีกครั้ง"); setBusy(false); return; }
+        saveName(name.trim()); // ส่งชื่อผ่าน localStorage ไม่ใส่ใน URL เพราะคนมักก๊อปลิงก์ไปแชร์ต่อ
+        router.push(`/room/${roomId}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "เชื่อมต่อไม่สำเร็จ ลองอีกครั้ง");
       setBusy(false);
     }
   }
 
-  async function handleJoin() {
-    if (!name.trim()) { setError("กรุณากรอกชื่อผู้เล่น"); return; }
-    if (!code.trim()) { setError("กรุณากรอกรหัสห้อง"); return; }
-    setBusy(true); setError("");
-    try {
-      const roomId = await findRoomByCode(code);
-      if (!roomId) { setError("ไม่พบห้องรหัสนี้"); setBusy(false); return; }
-      router.push(`/room/${roomId}?name=${encodeURIComponent(name.trim())}`);
-    } catch (e: any) {
-      setError(e.message || "เข้าร่วมห้องไม่สำเร็จ");
-      setBusy(false);
-    }
-  }
+  function pick(next: "create" | "join") { setMode(next); setError(""); }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-6">
-      <div className="w-full max-w-[460px] bg-paper watercolor-card shadow-deep border border-paper-line px-8 pt-8 pb-6 animate-fade-in relative">
-        <div className="w-[52px] h-[52px] mx-auto mb-3 rounded-full flex items-center justify-center text-[22px] font-display font-bold text-felt-deep shadow-[0_2px_6px_rgba(0,0,0,0.4),inset_0_1px_1px_rgba(255,255,255,0.5)]"
-          style={{ background: "radial-gradient(circle at 35% 30%, var(--gold-bright), var(--gold) 55%, var(--gold-deep) 100%)" }}>
-          ศ
-        </div>
-        <h1 className="m-0 mb-1 text-[2rem] text-center text-felt">ทางเดินเศรษฐี</h1>
-        <p className="text-center text-ink-soft m-0 mb-6 text-sm">เกมกระดานซื้อขายทรัพย์สิน เล่นออนไลน์กับเพื่อน 2–6 คน</p>
-
-        <div className="flex gap-1.5 mb-5 bg-paper-hi rounded-lg p-1 border border-paper-line">
-          <button
-            className={`flex-1 border-none py-2.5 rounded-md text-sm font-semibold ${mode === "create" ? "bg-felt text-paper-hi" : "bg-transparent text-ink-soft"}`}
-            onClick={() => setMode("create")}
-          >
-            สร้างห้องใหม่
-          </button>
-          <button
-            className={`flex-1 border-none py-2.5 rounded-md text-sm font-semibold ${mode === "join" ? "bg-felt text-paper-hi" : "bg-transparent text-ink-soft"}`}
-            onClick={() => setMode("join")}
-          >
-            เข้าร่วมห้อง
-          </button>
+    <main className="relative min-h-screen overflow-hidden">
+      <BangkokScene />
+      <div className="relative z-10 min-h-screen max-w-[1120px] mx-auto px-6 pt-12 pb-[clamp(120px,22vw,250px)] flex flex-col lg:flex-row items-center justify-center gap-10 lg:gap-14">
+        <div className="lg:flex-1 text-center lg:text-left">
+          <CutTitle />
+          <p className="paper paper-flat inline-block mt-7 mb-0 px-4 py-2 text-[1.02rem] font-semibold max-w-[34ch] -rotate-1">
+            ซื้อที่ดินทั่วกรุงเทพฯ เก็บค่าเช่าเพื่อน เล่นออนไลน์ด้วยกัน 2–6 คน
+          </p>
         </div>
 
-        {error && (
-          <div className="bg-seal/10 text-seal border border-seal/30 px-3 py-2 rounded-lg text-sm mb-3.5">
-            {error}
+        <form onSubmit={submit} className="paper w-full max-w-[390px] px-7 pt-9 pb-8 animate-paper-slap lg:rotate-[1.2deg]">
+          <span className="tape -top-3 left-8 -rotate-6" />
+          <span className="tape -top-3 right-8 rotate-3" />
+          <div role="tablist" className="flex gap-2.5 mb-6">
+            {(["create", "join"] as const).map((m) => (
+              <button key={m} type="button" role="tab" aria-selected={mode === m} onClick={() => pick(m)}
+                className={`flex-1 py-2 text-[.95rem] font-semibold bg-transparent border-0 border-b-4 ${mode === m ? "border-seal text-ink" : "border-paper-line text-ink-soft hover:text-ink"}`}>
+                {m === "create" ? "สร้างห้องใหม่" : "เข้าร่วมห้อง"}
+              </button>
+            ))}
           </div>
-        )}
-
-        <div className="mb-3.5">
-          <label className="block text-[.82rem] text-ink-soft mb-1.5">ชื่อผู้เล่น</label>
-          <input
-            className="w-full px-3 py-2.5 rounded-lg border border-paper-line bg-paper-hi text-base font-inherit text-ink focus:outline focus:outline-2 focus:outline-gold focus:outline-offset-1"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="เช่น สมชาย"
-            maxLength={20}
-          />
-        </div>
-
-        {mode === "join" && (
-          <div className="mb-3.5">
-            <label className="block text-[.82rem] text-ink-soft mb-1.5">รหัสห้อง</label>
-            <input
-              className="w-full px-3 py-2.5 rounded-lg border border-paper-line bg-paper-hi text-base font-inherit text-ink focus:outline focus:outline-2 focus:outline-gold focus:outline-offset-1"
-              value={code}
-              onChange={(e) => setCode(e.target.value.toUpperCase())}
-              placeholder="เช่น 4F2A9"
-              maxLength={6}
-            />
-          </div>
-        )}
-
-        <button
-          className="w-full border-none rounded-lg px-4 py-3 text-[.92rem] font-semibold tracking-wide text-felt-deep transition-all hover:brightness-105 hover:-translate-y-px disabled:opacity-45 disabled:cursor-not-allowed disabled:translate-y-0"
-          style={{ background: "linear-gradient(180deg, var(--gold-bright), var(--gold))" }}
-          disabled={busy}
-          onClick={mode === "create" ? handleCreate : handleJoin}
-        >
-          {mode === "create" ? "สร้างห้องและเข้าสู่ห้องรอ" : "เข้าร่วมห้อง"}
-        </button>
+          {error && <div role="alert" className="note note-error mb-4">{error}</div>}
+          <label className="block mb-4">
+            <span className="block text-[.88rem] font-medium mb-1.5">ชื่อผู้เล่น</span>
+            <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="เช่น สมชาย" maxLength={20} autoComplete="nickname" />
+          </label>
+          {mode === "join" && (
+            <label className="block mb-4 animate-fade-in">
+              <span className="block text-[.88rem] font-medium mb-1.5">รหัสห้อง</span>
+              <input className="field tracking-[.3em] font-semibold" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="4F2A9" maxLength={5} autoComplete="off" />
+            </label>
+          )}
+          <button type="submit" className="btn btn-primary w-full mt-2 !py-3 !text-base" disabled={busy}>
+            {busy ? "กำลังเข้าห้อง..." : mode === "create" ? "สร้างห้อง" : "เข้าร่วมห้อง"}
+          </button>
+        </form>
       </div>
-    </div>
+    </main>
   );
 }

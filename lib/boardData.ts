@@ -77,7 +77,7 @@ export const GROUP_COLOR_VAR: Record<GroupId, string> = {
   brown: "--group-brown", purple: "--group-purple", lightblue: "--group-lightblue",
   pink: "--group-pink", orange: "--group-orange", red: "--group-red",
   yellow: "--group-yellow", green: "--group-green", darkblue: "--group-darkblue",
-  utility: "--ink-soft",
+  utility: "--group-utility",
 };
 
 export const START_CASH = 15000;

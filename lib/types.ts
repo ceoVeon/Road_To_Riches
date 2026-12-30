@@ -73,6 +73,8 @@ export interface Player {
   housesBuiltThisTurn: number;
   // จำนวนบ้านที่สร้างไปแล้วในรอบวนปัจจุบัน (จำกัดไว้ที่ 3 หลัง/รอบ) — รีเซ็ตทุกครั้งที่เดินผ่านจุดเริ่มต้น
   housesBuiltThisLap: number;
+  // ลำดับที่ออกจากเกม (1 = ออกคนแรก) ไม่มีค่า = ยังไม่ออก
+  eliminatedAt?: number;
 }
 
 export type GameStatus = "WAITING" | "STARTING" | "PLAYING" | "PAUSED" | "FINISHED";
@@ -117,7 +119,7 @@ export type PendingKind =
   | { kind: "AUCTION"; tileId: number; currentBid: number; leaderId: string | null; activeBidders: string[]; passedIds: string[] }
   | { kind: "CARD"; card: Card; playerId: string }
   | { kind: "JAIL_DECISION"; playerId: string }
-  | { kind: "BANKRUPT"; playerId: string; creditor: string | null; amountOwed: number }
+  | { kind: "BANKRUPT"; playerId: string; creditor: string | null; amountOwed: number; resumeSteps?: number }
   | { kind: "GAME_OVER"; rankings: { playerId: string; netWorth: number }[] };
 
 export interface DiceRoll {

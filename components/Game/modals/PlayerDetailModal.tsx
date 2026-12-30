@@ -1,16 +1,13 @@
 "use client";
-import { GameState } from "@/lib/types";
-import { BOARD, GROUP_COLOR_VAR, tokenEmoji } from "@/lib/boardData";
-import { isPropertyTile } from "@/lib/types";
+import { GameState, isPropertyTile } from "@/lib/types";
+import { BOARD, GROUP_COLOR_VAR } from "@/lib/boardData";
 import { netWorth } from "@/lib/gameEngine";
+import Modal from "@/components/ui/Modal";
+import Token from "@/components/ui/Token";
 import AnimatedNumber from "../AnimatedNumber";
-import Overlay from "./Overlay";
 
 /**
- * ข้อ 1: รายละเอียดผู้เล่น (ที่ดินที่ถือ, บ้าน/โรงแรมรวม, มูลค่าทั้งหมด, การ์ดที่มี ฯลฯ)
- * ย้ายมาไว้ใน Modal นี้ทั้งหมด เปิดได้โดยกดที่รายชื่อผู้เล่นใน PropertyStatsPanel
- * ดูได้ทุกคน (ไม่ใช่แค่ตัวเอง) แต่เป็นมุมมองอ่านอย่างเดียว ไม่มีปุ่มจัดการทรัพย์สินใด ๆ
- * (การจัดการจริงยังคงทำผ่านปุ่ม "จัดการทรัพย์สิน" + ManageModal เดิม เฉพาะเทิร์นของตัวเอง)
+ * รายละเอียดผู้เล่นแบบอ่านอย่างเดียว (เปิดได้จาก PropertyStatsPanel)
  */
 export default function PlayerDetailModal({
   state,
@@ -37,107 +34,106 @@ export default function PlayerDetailModal({
   const worth = netWorth(state, p.id);
   const isTurn = state.currentPlayerId === p.id;
   const bankrupt = p.status === "BANKRUPT";
+  const hasTags = isTurn || p.isHost || p.isBot || p.inJail || bankrupt;
 
   return (
-    <Overlay onClose={onClose}>
-      <div className="w-[320px] max-w-full bg-paper-hi rounded-[22px] shadow-deep overflow-hidden border border-paper-line animate-pop-in">
-        <div
-          className="px-5 py-3.5 flex justify-between items-center text-white"
-          style={{ background: p.color }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              className="w-9 h-9 rounded-full flex-none flex items-center justify-center text-base bg-black/15 shadow-[inset_0_1px_1px_rgba(255,255,255,0.35)]"
-            >
-              {tokenEmoji(p.tokenIcon)}
-            </div>
-            <div className="min-w-0">
-              <h3 className="m-0 text-[1.05rem] truncate">
-                {p.id === viewerId ? `${p.name} (ท่าน)` : p.name}
-              </h3>
-              <div className="flex items-center gap-1 flex-wrap mt-0.5">
-                {isTurn && (
-                  <span className="text-[.7rem] bg-white/90 text-felt-deep px-1.5 py-px rounded-full font-bold">
-                    กำลังเล่น
-                  </span>
-                )}
-                {p.isHost && (
-                  <span className="text-[.7rem] bg-white/70 text-felt-deep px-1.5 py-px rounded-full">
-                    หัวห้อง
-                  </span>
-                )}
-                {p.inJail && (
-                  <span className="text-[.7rem] bg-black/30 text-white px-1.5 py-px rounded-full">
-                    ในคุก
-                  </span>
-                )}
-                {bankrupt && (
-                  <span className="text-[.7rem] bg-black/40 text-white px-1.5 py-px rounded-full">
-                    ล้มละลาย
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
+    <Modal
+      title={
+        <span className="inline-flex items-center gap-2.5 min-w-0">
+          <Token icon={p.tokenIcon} color={p.color} size={34} />
+          <span className="truncate">
+            {p.id === viewerId ? `${p.name} (ท่าน)` : p.name}
+          </span>
+        </span>
+      }
+      headerColor={p.color}
+      width={360}
+      onClose={onClose}
+      footer={
+        <button type="button" className="btn flex-1" onClick={onClose}>
+          ปิด
+        </button>
+      }
+    >
+      {hasTags && (
+        <div className="flex items-center gap-1.5 flex-wrap mb-3">
+          {isTurn && <span className="tag">กำลังเล่น</span>}
+          {p.isHost && <span className="tag bg-peach">หัวห้อง</span>}
+          {p.isBot && <span className="tag bg-sky">บอท</span>}
+          {p.inJail && <span className="tag bg-seal text-white">ในคุก</span>}
+          {bankrupt && <span className="tag bg-ink text-white">ล้มละลาย</span>}
         </div>
+      )}
 
-        <div className="px-5 py-4">
-          {/* สรุปภาพรวม — เงินสด/ที่ดิน/บ้าน/โรงแรม/มูลค่ารวม/การ์ด (ข้อ 1) */}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="rounded-lg py-2 px-1.5 text-center bg-paper-line/50">
-              <div className="text-[.7rem] text-ink-soft leading-tight">ที่ดิน</div>
-              <div className="text-[.88rem] font-bold font-display leading-tight num text-felt">
-                {tiles.length}
-              </div>
-            </div>
-            <div className="rounded-lg py-2 px-1.5 text-center bg-gold/15">
-              <div className="text-[.7rem] text-ink-soft leading-tight">เงินสด</div>
-              <AnimatedNumber
-                value={p.cash}
-                className="text-[.88rem] font-bold font-display leading-tight num block truncate text-gold"
-              />
-            </div>
-            <div className="rounded-lg py-2 px-1.5 text-center bg-paper-line/50">
-              <div className="text-[.7rem] text-ink-soft leading-tight">บ้าน</div>
-              <div className="text-[.88rem] font-bold font-display leading-tight num text-felt">
-                {houses}
-              </div>
-            </div>
-            <div className="rounded-lg py-2 px-1.5 text-center bg-paper-line/50">
-              <div className="text-[.7rem] text-ink-soft leading-tight">การ์ดออกคุกฟรี</div>
-              <div className="text-[.88rem] font-bold font-display leading-tight num text-felt">
-                {p.jailFreeCards}
-              </div>
-            </div>
-            
-            
-            
-            
-            <div className="rounded-lg py-2 px-1.5 text-center bg-paper-line/50">
-              <div className="text-[.7rem] text-ink-soft leading-tight">โรงแรม</div>
-              <div className="text-[.88rem] font-bold font-display leading-tight num text-felt">
-                {hotels}
-              </div>
-            </div>
-            <div className="rounded-lg py-2 px-1.5 text-center bg-gold/15">
-              <div className="text-[.7rem] text-ink-soft leading-tight">มูลค่ารวม</div>
-              <AnimatedNumber
-                value={worth}
-                className="text-[.88rem] font-bold font-display leading-tight num block truncate text-gold"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="flex gap-2 px-5 pb-4">
-          <button
-            className="flex-1 border-none rounded-lg py-2.5 px-4 text-sm font-semibold bg-transparent border border-paper-line text-ink hover:border-ink-soft"
-            onClick={onClose}
-          >
-            ปิด
-          </button>
-        </div>
+      <div className="deed-row">
+        <span>เงินสด</span>
+        <b className="num text-felt">
+          <AnimatedNumber value={p.cash} /> บาท
+        </b>
       </div>
-    </Overlay>
+      <div className="deed-row">
+        <span>มูลค่ารวม</span>
+        <b className="num text-gold-deep">
+          <AnimatedNumber value={worth} /> บาท
+        </b>
+      </div>
+      <div className="deed-row">
+        <span>บ้าน</span>
+        <b className="num">{houses} หลัง</b>
+      </div>
+      <div className="deed-row">
+        <span>โรงแรม</span>
+        <b className="num">{hotels} แห่ง</b>
+      </div>
+      <div className="deed-row">
+        <span>บัตรออกจากคุกฟรี</span>
+        <b className="num">{p.jailFreeCards} ใบ</b>
+      </div>
+
+      <div className="mt-4">
+        <div className="text-[.8rem] text-ink-soft mb-2">
+          ที่ดินที่ถือครอง ({tiles.length})
+        </div>
+        {tiles.length === 0 ? (
+          <p className="m-0 text-[.82rem] text-ink-soft">ยังไม่มีที่ดิน</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {tiles.map((t) => {
+              const ps = state.properties[t.id];
+              const detail = ps.mortgaged
+                ? "จำนอง"
+                : ps.hotel
+                  ? "โรงแรม"
+                  : ps.houses > 0
+                    ? `บ้าน ${ps.houses}`
+                    : null;
+              return (
+                <span
+                  key={t.id}
+                  className={`inline-flex items-center gap-1.5 px-2 py-1 text-[.76rem] bg-paper-hi border border-paper-line shadow-cut ${
+                    ps.mortgaged ? "opacity-65" : ""
+                  }`}
+                  style={{
+                    borderLeftWidth: 4,
+                    borderLeftColor: `var(${GROUP_COLOR_VAR[t.group]})`,
+                  }}
+                >
+                  <span className="font-medium text-ink">{t.name}</span>
+                  {detail && (
+                    <span
+                      className={`text-[.68rem] ${
+                        ps.mortgaged ? "text-seal font-semibold" : "text-ink-soft"
+                      }`}
+                    >
+                      {detail}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }

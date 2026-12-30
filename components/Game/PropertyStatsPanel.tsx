@@ -1,36 +1,24 @@
 "use client";
-
 import { GameState } from "@/lib/types";
-import { tokenEmoji } from "@/lib/boardData";
+import Token from "@/components/ui/Token";
 import AnimatedNumber from "./AnimatedNumber";
+import { MONEY_ALERT_MS, MoneyEvent } from "./useMoneyEvents";
 
 /**
- * แผงรายชื่อผู้เล่น (ย่อ)
- *
- * ข้อ 1: รายละเอียดเชิงลึกของผู้เล่น (ที่ดิน, บ้าน, โรงแรม, มูลค่าทั้งหมด, การ์ดที่มี ฯลฯ)
- * ถูกย้ายออกไปแสดงใน PlayerDetailModal แทน — เปิดได้โดยกดที่แถวรายชื่อผู้เล่นคนนั้น
- * แผงนี้จึงเหลือแค่ข้อมูลที่ต้องเห็นตลอดเวลาแบบเร็ว ๆ: อวตาร ชื่อ สถานะ และเงินสด (มี
- * แอนิเมชันไล่ตัวเลขตอนเงินเปลี่ยน ตามข้อ 3)
- *
- * หมายเหตุสำคัญ: ตัว PlayerDetailModal เอง "ไม่ได้" render อยู่ในไฟล์นี้ (ต่างจากเดิม)
- * เพราะแผงนี้ (div ห่อนอกสุด) มีคลาส backdrop-blur-sm ซึ่งเป็น backdrop-filter — และ
- * filter/backdrop-filter/transform บนตัวใดก็ตามจะกลายเป็น "containing block" ใหม่ให้กับ
- * ลูกหลานที่เป็น position: fixed ทันที ทำให้ Modal (ที่ใช้ position: fixed inset-0 เพื่อคลุม
- * ทั้งจอ) ถูกจำกัดพื้นที่ให้แสดงแค่ในกรอบของแผงนี้แทนที่จะเต็มจอเหมือน Modal อื่น ๆ
- * จึงต้องยก state และการ render Modal ขึ้นไปไว้ที่ GameScreen.tsx (ระดับเดียวกับ Modal อื่น
- * ที่ไม่มี filter/transform ครอบ) แล้วส่ง onSelectPlayer ลงมาเป็น callback แทน
- *
- * Layout: หน้าจอแนวนอน (คอม) — แผงนี้ขยายออกไปอยู่ "ด้านซ้าย" ของแผงควบคุม สูงเต็มพื้นที่
- * และเลื่อนดูภายในตัวเองได้หากรายชื่อยาว
- * หน้าจอแนวตั้ง (มือถือ) — แผงนี้จะต่อเป็นแนวยาวลงมาใต้แผงควบคุม
+ * แผงรายชื่อผู้เล่นแบบย่อ กดที่แถวผู้เล่นเพื่อเปิด PlayerDetailModal ดูรายละเอียดเชิงลึก
  */
 export default function PropertyStatsPanel({
   state,
   playerId,
+  cash,
+  moneyEvents,
   onSelectPlayer,
 }: {
   state: GameState;
   playerId: string;
+  /** ยอดเงินที่ให้แสดง (หน่วงไว้จนตัวเดินหยุด) */
+  cash: Record<string, number>;
+  moneyEvents: MoneyEvent[];
   onSelectPlayer: (targetPlayerId: string) => void;
 }) {
   const players = state.turnOrder.map((id) => state.players[id]).filter(Boolean);
@@ -40,22 +28,17 @@ export default function PropertyStatsPanel({
       className="
         order-2 landscape:order-1
         w-full max-w-[380px] mx-auto
-        landscape:w-[350px] landscape:max-w-[350px] landscape:mx-0 landscape:h-full landscape:min-h-0
-        min-w-0 flex flex-col
-        bg-paper/95 backdrop-blur-sm rounded-2xl border border-paper-line shadow-deep
-        overflow-hidden animate-pop-in
+        landscape:w-[350px] landscape:max-w-[350px] landscape:mx-0 landscape:self-start landscape:max-h-full landscape:min-h-0
+        min-w-0 flex flex-col portrait:flex-none paper panel
       "
     >
-      <div className="flex-none px-3.5 sm:px-4 pt-3 pb-2 border-b border-dashed border-paper-line">
-        <div className="text-[.7rem] xl:text-[1rem] font-bold text-gold uppercase tracking-wide">
-          ผู้เล่น
-        </div>
-      </div>
+      <h2 className="panel-title m-0 px-4 pt-3 pb-1 text-[1rem]">ผู้เล่น</h2>
 
-      <div className="flex-1 landscape:min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin px-3 py-2.5 flex flex-col gap-2">
+      <div className="panel-list flex-1 landscape:min-h-0 overflow-y-auto overflow-x-hidden scrollbar-thin px-3 py-2.5 flex flex-col gap-2">
         {players.map((p) => {
           const isTurn = state.currentPlayerId === p.id;
           const bankrupt = p.status === "BANKRUPT";
+          const offline = !p.isBot && !p.connected;
 
           return (
             <button
@@ -63,59 +46,49 @@ export default function PropertyStatsPanel({
               type="button"
               onClick={() => onSelectPlayer(p.id)}
               title={`ดูรายละเอียดของ ${p.name}`}
-              className={`min-w-0 text-left rounded-xl p-2.5 transition-colors cursor-pointer hover:brightness-[1.03] active:scale-[0.99] ${
+              className={`player-row relative min-w-0 text-left px-2.5 py-2 transition-colors cursor-pointer ${
                 isTurn
-                  ? "border-2 border-gold bg-paper shadow-sm"
-                  : "border border-paper-line bg-paper"
-              } ${bankrupt ? "opacity-45" : ""}`}
+                  ? "bg-gold/25 border-2 border-ink"
+                  : "bg-paper-hi border border-paper-line hover:border-ink/50"
+              } ${bankrupt ? "opacity-50" : ""}`}
             >
-              <div className="flex items-center gap-2">
-                <div
-                  className="w-8 h-8 rounded-full flex-none flex items-center justify-center text-sm shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),0_1px_3px_rgba(0,0,0,0.25)]"
-                  style={{ background: p.color }}
-                >
-                  {tokenEmoji(p.tokenIcon)}
-                </div>
+              <span aria-hidden className="player-chips absolute right-1.5 top-1 lg:right-2 lg:top-auto lg:bottom-1 z-10 flex flex-col items-end gap-0.5 pointer-events-none">
+                {moneyEvents.filter((e) => e.playerId === p.id).slice(-2).map((e) => (
+                  <span key={e.key} title={e.reason}
+                    className={`money-chip num px-1.5 py-0.5 text-[.8rem] font-bold leading-tight shadow-cut ${e.amount > 0 ? "bg-[#8fd19e] text-ink" : "bg-seal text-white"}`}
+                    style={{ animationDuration: `${MONEY_ALERT_MS}ms` }}>
+                    {e.amount > 0 ? "+" : "−"}{Math.abs(e.amount).toLocaleString()}
+                  </span>
+                ))}
+              </span>
+              <div className="flex items-center gap-2.5">
+                <span className="token-slot flex-none"><Token icon={p.tokenIcon} color={p.color} size={34} /></span>
 
-                <div className="flex-1 min-w-0">
-                  <div className="font-semibold text-[.68rem] md:text-[.78rem] flex items-center gap-1.5 flex-wrap">
-                    <span className="truncate">
-                      {p.id === playerId ? `${p.name} (ท่าน)` : p.name}
+                <div className="player-line flex-1 min-w-0">
+                  <div className="font-semibold text-[.76rem] md:text-[.82rem] flex items-center gap-1.5 flex-wrap">
+                    <span className={`truncate ${p.id === playerId ? "player-me" : ""}`}>
+                      {p.name}
                     </span>
+                    {p.id === playerId && <span className="flex-none">(ท่าน)</span>}
 
-                    {isTurn && (
-                      <span className="animate-pulse text-[.6rem] bg-gold-bright text-ink px-2 pt-1 pb-0.5 rounded-full font-normal">
-                        กำลังเล่น...
-                      </span>
-                    )}
-
-                    {p.isHost && (
-                      <span className="text-[.6rem] bg-peach text-felt-deep px-2 pt-1 pb-0.5 rounded-full font-normal">
-                        หัวห้อง
-                      </span>
-                    )}
-
-                    {p.inJail && (
-                      <span className="text-[.6rem] bg-seal text-white px-2 pt-1 pb-0.5 rounded-full font-normal">
-                        ในคุก
-                      </span>
-                    )}
-
-                    {bankrupt && (
-                      <span className="text-[.6rem] bg-ink text-white px-2 pt-1 pb-0.5 rounded-full font-normal">
-                        ล้มละลาย
-                      </span>
-                    )}
+                    {isTurn && <span className="compact-hide tag">กำลังเล่น</span>}
+                    {p.isHost && <span className="compact-hide tag bg-peach">หัวห้อง</span>}
+                    {p.isBot && <span className="compact-hide tag bg-sky">บอท</span>}
+                    {offline && <span className="tag bg-seal text-white">ออฟไลน์</span>}
+                    {p.inJail && <span className="tag bg-seal text-white">ในคุก</span>}
+                    {bankrupt && <span className="tag bg-ink text-white">ล้มละลาย</span>}
                   </div>
 
-                  <div className="text-[.68rem] md:text-[.78rem] text-ink-soft">
-                    เงิน{" "}
-                    <AnimatedNumber value={p.cash} className="font-semibold tracking-wide text-felt" />{" "}
-                    บาท
+                  <div className="player-cash text-[.72rem] md:text-[.78rem] text-ink-soft whitespace-nowrap">
+                    <span className="compact-hide">เงิน </span>
+                    <AnimatedNumber value={cash[p.id] ?? p.cash} className="num font-semibold text-felt" />
+                    <span className="compact-hide"> บาท</span>
                   </div>
                 </div>
 
-                <span className="text-ink-soft/60 text-[.9rem] flex-none">›</span>
+                <span className="panel-wide text-ink-soft text-[.95rem] flex-none" aria-hidden="true">
+                  ›
+                </span>
               </div>
             </button>
           );

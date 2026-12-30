@@ -1,14 +1,15 @@
 "use client";
 
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { GameState } from "@/lib/types";
-import { BOARD, tokenEmoji } from "@/lib/boardData";
+import { BOARD } from "@/lib/boardData";
 import { getRingLayout, ringPosition } from "@/lib/layout";
-import { DICE_ROLL_MS, TOKEN_STEP_MS } from "@/lib/animTiming";
+import { DICE_ROLL_MS, TOKEN_STEP_MS, planMove } from "@/lib/animTiming";
+import BangkokScene from "@/components/ui/BangkokScene";
+import Token from "@/components/ui/Token";
 import Tile from "./Tile";
 import DeedPreviewModal from "./modals/DeedPreviewModal";
 
-const TOKEN_SIZE = 35;
 const STEP_MS = TOKEN_STEP_MS;
 
 type Coord = {
@@ -23,13 +24,9 @@ type BoardSize = {
 
 export default function Board({
   state,
-  roomId,
-  playerId,
   children,
 }: {
   state: GameState;
-  roomId: string;
-  playerId: string;
   children?: ReactNode;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -45,6 +42,7 @@ export default function Board({
   const [hopping, setHopping] = useState<Record<string, boolean>>({});
 
   const [viewTile, setViewTile] = useState<number | null>(null);
+  const openTile = useCallback((id: number) => setViewTile(id), []);
 
   const prevPosRef = useRef<Record<string, number>>({});
 
@@ -53,7 +51,7 @@ export default function Board({
   // ใช้เทียบว่ารอบนี้เป็นผลจากการทอยลูกเต๋าใหม่หรือไม่ (เช่น การ์ด MOVE_TO ไม่นับ)
   // เพื่อหน่วงจังหวะให้ตัวเดินเริ่มขยับ "หลัง" แอนิเมชันลูกเต๋าสั่นจบก่อน — กันปัญหา
   // ตัวเดินวิ่งถึงจุดหมายเร็วกว่าลูกเต๋าที่ยังหมุนอยู่ (ข้อ 1)
-  const prevDiceSeqRef = useRef<number | null>(null);
+  const prevDiceSeqRef = useRef<number | null>(state.dice?.rollSeq ?? null);
 
   // =========================================================
   // วัดขนาดพื้นที่ Board
@@ -142,7 +140,12 @@ export default function Board({
   // =========================================================
 
   const boardStyle: React.CSSProperties = layout
-    ? { width: layout.boardWidth, height: layout.boardHeight }
+    ? ({
+        width: layout.boardWidth,
+        height: layout.boardHeight,
+        // ความกว้างของช่องปกติ (1fr) ใช้กำหนดขนาดตัวหนังสือ/บ้าน/ตัวเดินให้ย่อขยายตามกระดาน
+        "--u": `${Math.min(layout.boardWidth / (layout.x + 4), layout.boardHeight / (layout.y + 4) * 1.6)}px`,
+      } as React.CSSProperties)
     : { width: "100%", height: "100%" };
 
   // =========================================================
@@ -183,10 +186,14 @@ export default function Board({
 
       const boardRect = boardEl!.getBoundingClientRect();
 
-      return {
-        left: tileRect.left - boardRect.left + tileRect.width / 2,
+      // วางค่อนไปทางแถบสี (ด้านในกระดาน) เพื่อไม่ให้บังชื่อช่อง
+      const side = ringPosition(tileId, layout!.x, layout!.y).side;
+      const nx = side === "left" ? 0.84 : side === "right" ? 0.16 : 0.5;
+      const ny = side === "top" ? 0.8 : side === "bottom" ? 0.2 : side === "corner" ? 0.22 : 0.5;
 
-        top: tileRect.top - boardRect.top + tileRect.height / 2,
+      return {
+        left: tileRect.left - boardRect.left + tileRect.width * nx,
+        top: tileRect.top - boardRect.top + tileRect.height * ny,
       };
     }
 
@@ -218,7 +225,7 @@ export default function Board({
       ids.forEach((id, index) => {
         const angle = (index / Math.max(ids.length, 1)) * Math.PI * 2;
 
-        const spread = ids.length > 1 ? 9 : 0;
+        const spread = ids.length > 1 ? 11 : 0;
 
         finalPos[id] = {
           left: base.left + Math.cos(angle) * spread,
@@ -247,127 +254,58 @@ export default function Board({
       }
 
       const previous = prevPosRef.current[p.id];
+      const snap = () => {
+        const final = finalPos[p.id];
+        if (final) setTokenPos((current) => ({ ...current, [p.id]: final }));
+      };
 
+      // ตัวที่ยังเดินค้างอยู่และปลายทางไม่เปลี่ยน ปล่อยให้เดินต่อ (เดิมถูกตัดจบทุกครั้งที่คนอื่นขยับ)
+      if (previous === p.position && timersRef.current[p.id]) return;
       prevPosRef.current[p.id] = p.position;
-
-      // ---------------------------------------------------
-      // Clear existing timer (ทั้ง interval และ timeout ที่อาจค้างอยู่)
-      // ---------------------------------------------------
 
       if (timersRef.current[p.id]) {
         window.clearInterval(timersRef.current[p.id]);
         window.clearTimeout(timersRef.current[p.id]);
-
         delete timersRef.current[p.id];
+        setHopping((current) => ({ ...current, [p.id]: false }));
       }
-
-      // ---------------------------------------------------
-      // Initial position / no movement
-      // ---------------------------------------------------
 
       if (previous === undefined || previous === p.position) {
-        const final = finalPos[p.id];
-
-        if (final) {
-          setTokenPos((current) => ({
-            ...current,
-            [p.id]: final,
-          }));
-        }
-
+        snap();
         return;
       }
 
-      // ---------------------------------------------------
-      // จำนวนช่องที่เดินไปข้างหน้า
-      // ---------------------------------------------------
+      const byDice = diceChanged && p.id === state.currentPlayerId;
+      const { walk } = planMove(
+        previous, p.position, p.inJail, byDice && state.dice ? state.dice.d1 + state.dice.d2 : null,
+      );
 
-      const diff = (p.position - previous + BOARD.length) % BOARD.length;
+      const finish = () => {
+        delete timersRef.current[p.id];
+        setHopping((current) => ({ ...current, [p.id]: false }));
+        snap();
+      };
 
-      // ---------------------------------------------------
-      // Teleport
-      //
-      // > 12 ช่อง = ไม่ animation
-      // ---------------------------------------------------
-
-      if (diff === 0 || diff > 12) {
-        const final = finalPos[p.id];
-
-        if (final) {
-          setTokenPos((current) => ({
-            ...current,
-            [p.id]: final,
-          }));
-        }
-
-        return;
-      }
-
-      // ---------------------------------------------------
-      // Start animation
-      //
-      // ถ้าการเคลื่อนที่นี้มาจากการทอยลูกเต๋ารอบใหม่ (ของผู้เล่นที่กำลังเดิน)
-      // ให้รอจนแอนิเมชันลูกเต๋าสั่นจบก่อน (DICE_ROLL_MS) แล้วค่อยเริ่มขยับตัวเดิน
-      // ป้องกันปัญหาตัวเดินถึงจุดหมายก่อนลูกเต๋าจะหยุดหมุน
-      // ---------------------------------------------------
-
-      const startHopping = () => {
-        setHopping((current) => ({
-          ...current,
-          [p.id]: true,
-        }));
-
+      const start = () => {
+        if (walk === 0) { finish(); return; }
+        setHopping((current) => ({ ...current, [p.id]: true }));
         let step = 0;
-
         const timer = window.setInterval(() => {
           step += 1;
-
-          const tileId = (previous + step) % BOARD.length;
-
-          const coord = coordsForTile(tileId);
-
-          if (coord) {
-            setTokenPos((current) => ({
-              ...current,
-              [p.id]: coord,
-            }));
-          }
-
-          // ------------------------------------------------
-          // Animation complete
-          // ------------------------------------------------
-
-          if (step >= diff) {
+          if (step > walk) {
             window.clearInterval(timer);
-
-            delete timersRef.current[p.id];
-
-            setHopping((current) => ({
-              ...current,
-              [p.id]: false,
-            }));
-
-            const final = finalPos[p.id];
-
-            if (final) {
-              setTokenPos((current) => ({
-                ...current,
-                [p.id]: final,
-              }));
-            }
+            finish();
+            return;
           }
+          const coord = coordsForTile((previous + step) % BOARD.length);
+          if (coord) setTokenPos((current) => ({ ...current, [p.id]: coord }));
         }, STEP_MS);
-
         timersRef.current[p.id] = timer;
       };
 
-      const shouldWaitForDice = diceChanged && p.id === state.currentPlayerId;
-
-      if (shouldWaitForDice) {
-        timersRef.current[p.id] = window.setTimeout(startHopping, DICE_ROLL_MS);
-      } else {
-        startHopping();
-      }
+      // ถ้ามาจากการทอยรอบใหม่ รอลูกเต๋าหยุดก่อนค่อยขยับ (รวมถึงตอนถูกส่งเข้าคุกด้วย)
+      if (byDice) timersRef.current[p.id] = window.setTimeout(start, DICE_ROLL_MS);
+      else start();
     });
 
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -383,6 +321,7 @@ export default function Board({
         window.clearInterval(timer);
         window.clearTimeout(timer);
       });
+      timersRef.current = {};
     };
   }, []);
 
@@ -390,177 +329,72 @@ export default function Board({
   // Render
   // =========================================================
 
+  const tokenSize = layout ? Math.max(20, Math.min(38, (layout.boardWidth / (layout.x + 4)) * 0.62)) : 34;
+
   return (
-    <div
-      ref={wrapRef}
-      className="
-        w-full
-        h-full
-        min-w-0
-        min-h-0
-        flex
-        items-center
-        justify-center
-      "
-    >
-      {/* ===================================================
-          Board
-          =================================================== */}
-
-      <div
-        ref={boardRef}
-        className="
-          relative
-          bg-felt
-          shadow-[inset_0_0_0_6px_var(--felt-deep),0_16px_40px_rgba(29,66,60,0.45)]
-          rounded
-          max-w-full
-          max-h-full
-          overflow-hidden
-        "
-        style={boardStyle}
-      >
-        {/* =================================================
-            Grid
-            ================================================= */}
-
-        <div
-          className="
-            absolute
-            p-2
-            grid
-            gap-1
-            rounded
-          "
-          style={gridStyle}
-        >
-          {/* ==============================================
-              Center Board
-              ============================================== */}
-
+    <div ref={wrapRef} className="w-full h-full min-w-0 min-h-0 flex items-center justify-center">
+      <div ref={boardRef} className="relative max-w-full max-h-full" style={boardStyle}>
+        <div className="absolute inset-0 grid gap-[3px] p-1.5" style={gridStyle}>
+          {/* กลางกระดาน: ฉากกรุงเทพฯ และแผงควบคุม */}
           <div
-            className="
-              board-felt-texture
-              rounded-xl
-              min-w-0
-              min-h-0
-              m-1
-              overflow-hidden
-              border
-              border-dashed
-              border-gold/25
-              shadow-[inset_0_2px_14px_rgba(0,0,0,0.28)]
-              z-[3]
-            "
-            style={{
-              gridColumn: "2 / -2",
-              gridRow: "2 / -2",
-            }}
+            className="relative min-w-0 min-h-0 m-1 overflow-hidden bg-sky shadow-[inset_0_3px_10px_rgb(var(--ink)/.45)] rounded-[4px]"
+            style={{ gridColumn: "2 / -2", gridRow: "2 / -2" }}
           >
-            <div className="w-full h-full min-w-0 min-h-0 overflow-y-auto overflow-x-hidden p-[clamp(5px,1vw,12px)] scrollbar-thin">
-              <div className="w-full min-h-full min-w-0 flex items-center justify-center">
-                {children}
-              </div>
+            <BangkokScene />
+            <div className="relative w-full h-full min-w-0 min-h-0 overflow-y-auto overflow-x-hidden p-[clamp(6px,1.2vw,16px)] scrollbar-thin">
+              <div className="w-full h-full min-w-0 flex items-start landscape:items-center justify-center">{children}</div>
             </div>
           </div>
-
-          {/* ==============================================
-              40 Tiles
-              ============================================== */}
 
           {layout &&
             BOARD.map((tile) => {
               const pos = ringPosition(tile.id, layout.x, layout.y);
-
+              const ps = state.properties[tile.id];
+              const owner = ps?.ownerId ? state.players[ps.ownerId] : undefined;
               return (
                 <Tile
                   key={tile.id}
                   tile={tile}
-                  pos={pos}
-                  propertyState={
-                    "group" in tile ? state.properties[tile.id] : undefined
-                  }
-                  ownerColor={
-                    "group" in tile && state.properties[tile.id]?.ownerId
-                      ? state.players[state.properties[tile.id].ownerId!]?.color
-                      : undefined
-                  }
-                  onClick={() => setViewTile(tile.id)}
+                  col={pos.col}
+                  row={pos.row}
+                  side={pos.side}
+                  houses={ps?.houses ?? 0}
+                  hotel={ps?.hotel ?? false}
+                  mortgaged={ps?.mortgaged ?? false}
+                  ownerColor={owner?.color}
+                  ownerIcon={owner?.tokenIcon}
+                  ownerName={owner?.name}
+                  onOpen={openTile}
                 />
               );
             })}
         </div>
 
-        {/* =================================================
-            Tokens
-            ================================================= */}
-
-        <div
-          className="
-            absolute
-            inset-0
-            pointer-events-none
-            z-[5]
-          "
-        >
+        {/* ตัวเดิน */}
+        <div className="absolute inset-0 pointer-events-none z-20">
           {Object.values(state.players)
-            .filter((p) => p.status !== "BANKRUPT")
-            .map((p) => {
-              const pos = tokenPos[p.id];
-
-              return (
-                <div
-                  key={p.id}
-                  className={`
-                    absolute
-                    rounded-full
-                    border-2
-                    border-paper-hi
-                    shadow-[0_2px_5px_rgba(0,0,0,0.5)]
-                    flex
-                    items-center
-                    justify-center
-                    text-[13px]
-                    leading-none
-                    transition-all
-                    ease-linear
-
-                    ${hopping[p.id] ? "animate-token-hop" : ""}
-                  `}
-                  style={{
-                    width: TOKEN_SIZE,
-
-                    height: TOKEN_SIZE,
-
-                    background: p.color,
-
-                    left: (pos?.left ?? 0) + "px",
-
-                    top: (pos?.top ?? 0) + "px",
-
-                    transform: "translate(-50%, -50%)",
-
-                    transitionDuration: `${STEP_MS}ms`,
-                  }}
-                  title={p.name}
-                >
-                  {tokenEmoji(p.tokenIcon)}
-                </div>
-              );
-            })}
+            .filter((p) => p.status !== "BANKRUPT" && tokenPos[p.id])
+            .map((p) => (
+              <div
+                key={p.id}
+                title={p.name}
+                className={`absolute transition-[left,top] ease-linear ${hopping[p.id] ? "animate-token-hop" : ""} ${p.id === state.currentPlayerId ? "z-10" : ""}`}
+                style={{
+                  left: tokenPos[p.id].left,
+                  top: tokenPos[p.id].top,
+                  transform: "translate(-50%, -50%)",
+                  transitionDuration: `${STEP_MS}ms`,
+                }}
+              >
+                <Token icon={p.tokenIcon} color={p.color} size={tokenSize}
+                  className={p.id === state.currentPlayerId ? "outline outline-2 outline-ink" : ""} />
+              </div>
+            ))}
         </div>
       </div>
 
-      {/* ===================================================
-          Deed Modal
-          =================================================== */}
-
       {viewTile !== null && (
-        <DeedPreviewModal
-          state={state}
-          tileId={viewTile}
-          onClose={() => setViewTile(null)}
-        />
+        <DeedPreviewModal state={state} tileId={viewTile} onClose={() => setViewTile(null)} />
       )}
     </div>
   );
